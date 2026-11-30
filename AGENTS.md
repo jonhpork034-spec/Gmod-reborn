@@ -16,6 +16,19 @@
 
 ## Сборка и деплой
 
+Jolt Physics (v5.2.0) нужен до первой сборки серверной библиотеки. Он не
+коммитится (`3rdparty/JoltPhysics/` в `.gitignore`), собирается один раз:
+
+```sh
+mkdir -p 3rdparty && git clone --depth 1 --branch v5.2.0 \
+  https://github.com/jrouwe/JoltPhysics.git 3rdparty/JoltPhysics
+cmake -S 3rdparty/JoltPhysics/Build -B 3rdparty/JoltPhysics/Build/Linux_Release \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DBUILD_SHARED_LIBS=OFF -DUSE_SSE4_2=ON -DUSE_AVX=OFF -DUSE_AVX2=OFF \
+  -DUSE_AVX512=OFF -DENABLE_ALL_WARNINGS=OFF -DINTERPROCEDURAL_OPTIMIZATION=OFF
+cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j$(nproc)
+```
+
 ```sh
 cd ~/XASH/hlsdk-portable
 ./waf configure -8 -T release   # один раз (64-bit release)
@@ -48,7 +61,8 @@ python3 tools/test_sandbox.py --keep-log   # сохранить лог серв�
 Скрипт выставляет `SBOX_TEST_MODE=1`; сервер после загрузки карты детерминированно
 прогоняет `sbox_selftest`, затем `sbox_stress 80 15`, печатает маркеры
 `[sbox] selftest PASS`, `[sbox] stress ...` и `[sbox] test-final ...`, после чего
-завершается. Ненулевой exit code — при любом `Host_Error`/краше или провале проверок.
+завершается. Дополнительно проверяются `[phys] Jolt ready`, BSP-меш карты и
+`phys_ms > 0`. Ненулевой exit code — при любом `Host_Error`/краше или провале проверок.
 
 `menu_amd64.so` в `sandbox/cl_dlls/` собирается движком, а не этим
 репозиторием — не перезаписывать.
@@ -77,11 +91,18 @@ cd ~/XASH/game_build
 - `physgun_controller.h/.cpp` — захват/перемещение/вращение/заморозка и всё
   состояние физгана. `weapon_physgun.cpp` — тонкая оболочка (< 200 строк):
   регистрация класса, модели/анимации, делегирование в контроллер.
-- `physics_world.h/.cpp` — абстракция физического мира. Сейчас заглушка,
-  которая ведёт пул `PhysBody` (один на проп); симуляцию по-прежнему делает
-  GoldSrc. Все `Phys_*` уже имеют финальные сигнатуры под Jolt.
-  Дополнительно отдаёт `Phys_GetBodyCount`/`Phys_GetLastStepMs` для `sbox_stats`
-  и HUD-метрик.
+- `physics_world.h/.cpp` — Jolt Physics spike за `sbox_physics`:
+  - `SBOX_UNITS_TO_METERS = 0.025` (40 юнитов = 1 м), оси GoldSrc Z-up без
+    переворота, гравитация `(0, 0, -9.81)`;
+  - статическая коллизия карты: BSP-меш из surface/surfedge/vertex
+    (`GET_MODEL_PTR`, при недоступности — чтение `maps/<mapname>.bsp`);
+    если меша нет — страховочный пол на `Z = -1024`;
+  - динамические боксы пропов, fixed-step 1/60 с аккумулятором (до 4
+    субшагов), синхронизация `pev->origin/angles` с `SET_ORIGIN`;
+  - физган задаёт линейную/угловую скорость телу; заморозка переключает
+    `EMotionType::Static/Dynamic`.
+  При `sbox_physics 0` остаётся прежнее GoldSrc-движение. Дополнительно
+  отдаёт `Phys_GetBodyCount`/`Phys_GetLastStepMs` для `sbox_stats` и HUD.
 
 ### Клиент (`cl_dll/`)
 
@@ -111,6 +132,7 @@ cd ~/XASH/game_build
 | `sbox_spawndelay` | 0.15 | антиспам-задержка спавна, сек |
 | `sbox_precache_limit` | 120 | сколько моделей из `spawnlist.txt` прекешить |
 | `sbox_debug` | 0 | dev-режим: разрешает `gmod_stress` и подробные логи |
+| `sbox_physics` | 1 | Jolt Physics (0 — GoldSrc-заглушка) |
 | `sbox_test_mode` | 0 | headless-прогон selftest+stress (ставится `SBOX_TEST_MODE=1`) |
 
 Клиентский cvar: `sbox_metrics` (1 — показывать FPS/props/physics ms).
@@ -156,6 +178,10 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15).
 - `sandbox_system`, `sandbox_prop`, `sandbox_events`, `physgun_controller`,
   `weapon_physgun` и `physics_world` собираются в `sandbox_core` с `-Wall`;
   новые файлы добавлять в список `sandbox_files` в `dlls/wscript`.
+- `physics_world.cpp` компилируется с теми же Jolt-макросами и ISA-флагами,
+  что `libJolt.a` (`JPH_DEBUG_RENDERER`, `JPH_PROFILE_ENABLED`,
+  `JPH_OBJECT_STREAM`, `JPH_USE_*`, SSE4.2/FMA). Менять только вместе с
+  пересборкой/настройкой Jolt, иначе ODR/ABI-краш.
 - NPC в песочнице требуют `mp_allowmonsters 1`; менеджер выставляет это
   автоматически перед спавном NPC.
 - Клиент не должен принимать игровую логику; сервер авторитетен.
@@ -166,7 +192,8 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15).
 
 ## Текущий этап
 
-Этапы 0–2 закрыты, UI-каркас Q-меню переведён на `cl_dll/ui/`:
-`CUiContext`/`CUiPanel`/`CUiList`/`CUiButton`, добавлены поиск, категории и
-пустая вкладка Tools. Далее по плану: наполнение Toolgun (Этап 3), Jolt
-(Этап 4), сеть/персистентность (Этап 5).
+Этапы 0–2 закрыты, Q-меню переведено на `cl_dll/ui/`, добавлены поиск,
+категории и вкладка Tools. Jolt Physics spike (Этап 4) реализован:
+`physics_world.cpp` строит BSP-меш карты, симулирует пропы fixed-step и
+синхронизирует их с GoldSrc-трейсами; `sbox_physics 0` возвращает заглушку.
+Далее: наполнение Toolgun (Этап 3), сеть/персистентность (Этап 5).

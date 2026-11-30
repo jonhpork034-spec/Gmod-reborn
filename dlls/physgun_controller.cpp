@@ -166,13 +166,22 @@ void CPhysgunController::Update( CPhysgun *pGun, CBasePlayer *pPlayer )
 			if( dpitch < -180.0f ) dpitch += 360.0f;
 
 			if( fabs( dpitch ) > 0.001f || fabs( dyaw ) > 0.001f )
+			{
 				SBox_PropOnPhysgunRotate( pGrabbed, pPlayer, dpitch * 2.0f, dyaw * 2.0f );
+				m_vecLockAngles = vecViewAngles;
+			}
+			else
+			{
+				SBox_PropOnPhysgunRotate( pGrabbed, pPlayer, 0.0f, 0.0f );
+			}
 		}
 		vecViewAngles = m_vecLockAngles;
 	}
 	else
 	{
 		m_bUsingRotate = false;
+		if( pGrabbed )
+			SBox_PropOnPhysgunRotate( pGrabbed, pPlayer, 0.0f, 0.0f );
 	}
 
 	UTIL_MakeVectors( vecViewAngles + pPlayer->pev->punchangle );

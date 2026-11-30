@@ -55,19 +55,54 @@ def build(bld):
 		'../public'
 	]
 
-	# taskgen derives the env on creation, so scoped flags only affect
-	# sandbox objects; legacy sources keep the project defaults.
-	saved_cxxflags = bld.env.CXXFLAGS[:]
-	bld.env.append_unique( 'CXXFLAGS', ['-Wall', '-Wno-overloaded-virtual'] )
+	jolt_root = bld.path.parent.find_node('3rdparty/JoltPhysics')
+	jolt_build = bld.path.parent.find_node('3rdparty/JoltPhysics/Build/Linux_Release')
+	jolt_lib = jolt_build.find_resource('libJolt.a') if jolt_build else None
+	if not jolt_root or not jolt_lib:
+		bld.fatal('Jolt Physics is missing. Run: mkdir -p 3rdparty && '
+			'git clone --depth 1 --branch v5.2.0 '
+			'https://github.com/jrouwe/JoltPhysics.git 3rdparty/JoltPhysics && '
+			'cmake -S 3rdparty/JoltPhysics/Build -B '
+			'3rdparty/JoltPhysics/Build/Linux_Release '
+			'-DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON '
+			'-DBUILD_SHARED_LIBS=OFF -DUSE_SSE4_2=ON -DUSE_AVX=OFF '
+			'-DUSE_AVX2=OFF -DUSE_AVX512=OFF -DENABLE_ALL_WARNINGS=OFF '
+			'-DINTERPROCEDURAL_OPTIMIZATION=OFF && '
+			'cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j$(nproc)')
+
+	# These must match 3rdparty/JoltPhysics/Build/Linux_Release/CMakeCache.txt
+	# and CMakeFiles/Jolt.dir/flags.make, or Jolt's class layouts/ODR break.
+	sandbox_defines = list(defines) + [
+		'JPH_DEBUG_RENDERER',
+		'JPH_OBJECT_STREAM',
+		'JPH_PROFILE_ENABLED',
+		'JPH_USE_F16C',
+		'JPH_USE_FMADD',
+		'JPH_USE_LZCNT',
+		'JPH_USE_SSE4_1',
+		'JPH_USE_SSE4_2',
+		'JPH_USE_TZCNT',
+		'NDEBUG',
+	]
+	sandbox_cxxflags = [
+		'-std=c++17',
+		'-Wall', '-Wno-overloaded-virtual',
+		'-msse4.2', '-mpopcnt', '-mlzcnt', '-mbmi', '-mf16c', '-mfma',
+		'-mfpmath=sse', '-pthread', '-fno-rtti', '-ffp-contract=off',
+		'-Wno-cast-align', '-Wno-stringop-overflow',
+	]
+
+	# Jolt's public headers are part of the server ABI now; keep the whole
+	# server build on the same C++/ISA flags as libJolt.a.
+	bld.env.append_unique( 'CXXFLAGS', sandbox_cxxflags )
 	bld.stlib(
 		source   = sandbox_files,
 		target   = 'sandbox_core',
 		features = 'cxx',
-		includes = includes,
-		defines  = defines,
+		includes = includes + ['../3rdparty/JoltPhysics'],
+		defines  = sandbox_defines,
 		use      = 'vcs_info',
 	)
-	bld.env.CXXFLAGS = saved_cxxflags
 
 	if bld.env.DEST_OS != 'dos' and not bld.env.ANDROID_APK:
 		install_path = os.path.join(bld.env.GAMEDIR, bld.env.SERVER_INSTALL_DIR)
@@ -92,6 +127,8 @@ def build(bld):
 		includes = includes,
 		defines  = defines,
 		use      = 'vcs_info sandbox_core',
+		lib      = ['Jolt', 'pthread'],
+		libpath  = [jolt_build.abspath()],
 		install_path = install_path,
 		idx = bld.get_taskgen_count()
 	)

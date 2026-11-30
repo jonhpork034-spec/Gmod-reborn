@@ -147,6 +147,16 @@ def main() -> int:
         if count > limit:
             errors.append(f"precached {count} models above configured limit {limit}")
 
+    if "[phys] Jolt ready" not in text:
+        errors.append("Jolt did not initialize")
+    m = re.search(r"\[phys\] BSP collision: ([^\n]+), (\d+) triangles", text)
+    if not m:
+        errors.append("BSP collision mesh marker missing")
+    else:
+        info(f"collision: {m.group(1)} ({m.group(2)} triangles)")
+        if int(m.group(2)) <= 0:
+            errors.append("BSP collision mesh has no triangles")
+
     m = re.search(r"\[sbox\] selftest PASS checks=(\d+)", text)
     if m:
         info(f"selftest: PASS ({m.group(1)} checks)")
@@ -192,6 +202,8 @@ def main() -> int:
             errors.append(f"physics body count {bodies} below {EXPECTED_PROPS}")
         if int(free_edicts) <= 0:
             errors.append("no free edicts left")
+        if float(phys_ms) <= 0.0:
+            errors.append("physics step time is zero")
 
     if args.keep_log:
         info(f"log: {log_path}")

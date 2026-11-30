@@ -43,3 +43,6 @@ local.properties
 #Finder cache
 .DS_Store
 *.log
+
+# Jolt Physics is fetched/built locally by dlls/wscript
+/3rdparty/JoltPhysics/

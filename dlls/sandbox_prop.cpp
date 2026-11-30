@@ -69,6 +69,14 @@ void CPropSandbox::Spawn( void )
 
 	m_pPhysBody = Phys_CreatePropBody( this );
 
+	if( Phys_IsEnabled( ))
+	{
+		pev->movetype = MOVETYPE_NOCLIP;
+		pev->gravity = 0.0f;
+		pev->velocity = g_vecZero;
+		pev->avelocity = g_vecZero;
+	}
+
 	SetThink( &CPropSandbox::Think );
 	pev->nextthink = gpGlobals->time + 0.5f;
 
@@ -167,13 +175,14 @@ void CPropSandbox::OnPhysgunGrab( CBasePlayer *pPlayer )
 	m_iHolderIndex = pPlayer ? ENTINDEX( pPlayer->edict( )) : 0;
 	if( m_iHolderIndex < 0 || m_iHolderIndex >= SBOX_MAX_PLAYERS )
 		m_iHolderIndex = 0;
-	pev->movetype = MOVETYPE_FLY;
+	pev->movetype = Phys_IsEnabled( ) ? MOVETYPE_NOCLIP : MOVETYPE_FLY;
 	pev->gravity = 0.0f;
 	pev->avelocity = g_vecZero;
 	pev->flags &= ~FL_ONGROUND;
 
 	if( wasFrozen )
 		SBoxEvents_PropFrozen( this, false, pPlayer );
+	Phys_SetPropHeld( this, true );
 
 	ALERT( at_console, "[physgun] grabbed %s (player %d)\n", STRING( pev->classname ), m_iHolderIndex );
 }
@@ -181,7 +190,6 @@ void CPropSandbox::OnPhysgunGrab( CBasePlayer *pPlayer )
 void CPropSandbox::OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget, float flDeltaTime )
 {
 	(void)pPlayer;
-	(void)flDeltaTime;
 
 	Vector vecDelta = vecTarget - pev->origin;
 	float dist = vecDelta.Length( );
@@ -199,11 +207,15 @@ void CPropSandbox::OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget,
 
 	pev->velocity = vel;
 	pev->flags &= ~FL_ONGROUND;
+	Phys_MoveProp( this, vecTarget, flDeltaTime );
 }
 
 void CPropSandbox::OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta )
 {
 	(void)pPlayer;
+
+	if( Phys_RotateProp( this, flPitchDelta, flYawDelta ))
+		return;
 
 	pev->angles.x = UTIL_AngleMod( pev->angles.x + flPitchDelta );
 	pev->angles.y = UTIL_AngleMod( pev->angles.y + flYawDelta );
@@ -216,7 +228,13 @@ void CPropSandbox::OnPhysgunRelease( CBasePlayer *pPlayer )
 	bool wasHeld = m_bHeld;
 	m_bHeld = false;
 	m_iHolderIndex = 0;
-	if( !m_bFrozen )
+	if( Phys_IsEnabled( ))
+	{
+		Phys_SetPropHeld( this, false );
+		pev->movetype = MOVETYPE_NOCLIP;
+		pev->gravity = 0.0f;
+	}
+	else if( !m_bFrozen )
 	{
 		pev->movetype = MOVETYPE_TOSS;
 		pev->gravity = 1.0f;
@@ -236,7 +254,7 @@ void CPropSandbox::OnPhysgunFreeze( CBasePlayer *pPlayer )
 	m_bHeld = false;
 	m_iHolderIndex = 0;
 	m_bFrozen = true;
-	pev->movetype = MOVETYPE_NONE;
+	pev->movetype = Phys_IsEnabled( ) ? MOVETYPE_NOCLIP : MOVETYPE_NONE;
 	pev->velocity = g_vecZero;
 	pev->avelocity = g_vecZero;
 	pev->gravity = 0.0f;

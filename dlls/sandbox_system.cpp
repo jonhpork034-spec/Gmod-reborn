@@ -23,6 +23,7 @@
 #include <stdlib.h>
 
 extern int gmsgSboxStats;
+extern cvar_t sbox_physics;
 
 // ------------------------------------------------------------------ tunables
 #define SBOX_MAX_SPAWN      160
@@ -972,11 +973,13 @@ static void SBox_SelfTestCmd( void )
 
 		float oldYaw = pProp->pev->angles.y;
 		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 45.0f );
+		Phys_Step( 1.0f / 60.0f );
 		SBox_SelfCheck( fabs( pProp->pev->angles.y - oldYaw ) > 1.0f, "physgun rotates prop", checks, failures );
 
 		SBox_PropOnPhysgunFreeze( pProp, NULL );
+		Phys_Step( 1.0f / 60.0f );
 		SBox_SelfCheck( SBox_PropIsFrozen( pProp ), "physgun freezes prop", checks, failures );
-		SBox_SelfCheck( pProp->pev->movetype == MOVETYPE_NONE, "frozen prop is static", checks, failures );
+		SBox_SelfCheck( Phys_IsEnabled( ) ? Phys_PropIsStatic( pProp ) : ( pProp->pev->movetype == MOVETYPE_NONE ), "frozen prop is static", checks, failures );
 
 		SBox_PropOnPhysgunGrab( pProp, NULL );
 		SBox_SelfCheck( !SBox_PropIsFrozen( pProp ), "grab unfreezes prop", checks, failures );
@@ -1057,19 +1060,24 @@ static void SBox_StressServer( int requestedProps, int requestedNPCs )
 
 static void SBox_RunTestMode( void )
 {
-	static bool alreadyRan = false;
+	static int phase = 0;
 
-	if( alreadyRan || gpGlobals->time <= 0.0f )
+	if( phase >= 2 || gpGlobals->time <= 0.0f )
 		return;
 
-	alreadyRan = true;
+	if( phase == 0 )
+	{
+		phase = 1;
+		SBox_ConsolePrint( "[sbox] test mode start (selftest + stress)\n" );
+		SBox_SelfTestCmd( );
+		SBox_StressServer( (int)Q_max( 0.0f, sbox_maxprops.value ), (int)Q_max( 0.0f, sbox_maxnpcs.value ));
+		return;
+	}
 
-	SBox_ConsolePrint( "[sbox] test mode start (selftest + stress)\n" );
-	SBox_SelfTestCmd( );
-	SBox_StressServer( (int)Q_max( 0.0f, sbox_maxprops.value ), (int)Q_max( 0.0f, sbox_maxnpcs.value ));
+	// Let Phys_Step advance the stress bodies once before collecting metrics.
+	phase = 2;
 	SBox_PrintStats( "test-final" );
 	SBox_ConsolePrint( "[sbox] test mode done\n" );
-
 	SERVER_COMMAND( "quit\n" );
 }
 
@@ -1084,6 +1092,7 @@ static void SBox_ServerStressCmd( void )
 void SBox_RegisterCVars( void )
 {
 	CVAR_REGISTER( &sbox_debug );
+	CVAR_REGISTER( &sbox_physics );
 	CVAR_REGISTER( &sbox_test_mode );
 	CVAR_REGISTER( &sbox_maxprops );
 	CVAR_REGISTER( &sbox_maxnpcs );
