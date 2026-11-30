@@ -4,16 +4,23 @@
 // draw routine only touches rows that fit in the viewport. Input is taken
 // from HUD_Key_Event (mouse/wheel/escape) and CL_CreateMove freezes the
 // player while the menu is open, so no key rebinding is needed.
+//
+// Widgets live in cl_dll/ui/ and scale from the screen resolution.
 
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <ctype.h>
 
 #include "hud.h"
 #include "cl_util.h"
 #include "keydefs.h"
 #include "usercmd.h"
 #include "cvardef.h"
+#include "ui/ui_context.h"
+#include "ui/ui_panel.h"
+#include "ui/ui_list.h"
+#include "ui/ui_button.h"
 
 extern cvar_t *m_pitch;
 extern cvar_t *m_yaw;
@@ -64,7 +71,7 @@ static const MenuEntry g_Weapons[] =
 	{ "Snark",         "weapon_squeak" },
 };
 
-static const char *g_Tabs[] = { "PROPS", "NPC", "WEAPONS" };
+static const char *g_Tabs[] = { "PROPS", "NPC", "WEAPONS", "TOOLS" };
 
 #define NPC_COUNT    ((int)( sizeof( g_NPCs ) / sizeof( g_NPCs[0] )))
 #define WEAPON_COUNT ((int)( sizeof( g_Weapons ) / sizeof( g_Weapons[0] )))
@@ -84,15 +91,59 @@ static void Trim( char *s )
 		s[--len] = 0;
 }
 
-static void DrawText( int x, int y, const char *text, int r, int g, int b )
+static bool ContainsI( const char *haystack, const char *needle )
 {
-	gEngfuncs.pfnDrawSetTextColor( r / 255.0f, g / 255.0f, b / 255.0f );
-	gEngfuncs.pfnDrawConsoleString( x, y, (char *)text );
+	if( !haystack || !needle || !needle[0] )
+		return true;
+
+	size_t nlen = strlen( needle );
+	for( const char *p = haystack; *p; p++ )
+	{
+		size_t i = 0;
+		for( ; i < nlen; i++ )
+		{
+			if( !p[i] || tolower( (unsigned char)p[i] ) != tolower( (unsigned char)needle[i] ) )
+				break;
+		}
+		if( i == nlen )
+			return true;
+	}
+	return false;
 }
 
-static bool HitRect( const int rect[4], int x, int y )
+static void MakeCategory( const char *path, char *out, size_t outSize )
 {
-	return x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3];
+	const char *p;
+	const char *slash;
+	size_t n = 0;
+
+	out[0] = 0;
+	if( !path )
+		return;
+
+	p = path;
+	if( !strncmp( p, "models/", 7 ))
+		p += 7;
+
+	slash = strchr( p, '/' );
+	if( !slash )
+	{
+		strncpy( out, "MODELS", outSize - 1 );
+		out[outSize - 1] = 0;
+		return;
+	}
+
+	n = (size_t)( slash - p );
+	if( n >= outSize )
+		n = outSize - 1;
+	for( size_t i = 0; i < n; i++ )
+		out[i] = (char)toupper( (unsigned char)p[i] );
+	out[n] = 0;
+}
+
+static const char *SpawnListText( void *user, int index )
+{
+	return ((CHudSpawnMenu *)user)->DisplayName( index );
 }
 
 // --------------------------------------------------------------- commands
@@ -112,15 +163,19 @@ int CHudSpawnMenu::Init( void )
 	m_szStatus[0] = 0;
 	m_flStatusTime = 0;
 	m_flCursorX = m_flCursorY = -1.0f;
-	m_PanelX = m_PanelY = m_PanelW = m_PanelH = 0;
-	m_ListX = m_ListY = m_ListW = m_ListH = 0;
-	m_RowH = 24;
+	m_szSearch[0] = 0;
+	m_bSearchFocus = true;
+	m_iCategory = 0;
+	m_iCategoryCount = 0;
+	m_iFilteredCount = 0;
+	m_List.rowHeight = 24;
 	m_iFlags = HUD_ACTIVE;
 
-	memset( m_TabRect, 0, sizeof( m_TabRect ));
-	memset( m_UndoRect, 0, sizeof( m_UndoRect ));
-	memset( m_CleanupRect, 0, sizeof( m_CleanupRect ));
-	memset( m_CloseRect, 0, sizeof( m_CloseRect ));
+	memset( m_TabButtons, 0, sizeof( m_TabButtons ));
+	memset( m_CategoryButtons, 0, sizeof( m_CategoryButtons ));
+	memset( &m_UndoButton, 0, sizeof( m_UndoButton ));
+	memset( &m_CleanupButton, 0, sizeof( m_CleanupButton ));
+	memset( &m_CloseButton, 0, sizeof( m_CloseButton ));
 
 	gEngfuncs.pfnAddCommand( "+spawnmenu", Cmd_Toggle );
 	gEngfuncs.pfnAddCommand( "-spawnmenu", Cmd_Noop );
@@ -165,6 +220,8 @@ void CHudSpawnMenu::LoadList( void )
 	if( !data )
 	{
 		SetStatus( "spawnlist.txt not found" );
+		BuildCategories( );
+		RebuildFilter( );
 		return;
 	}
 
@@ -211,6 +268,7 @@ void CHudSpawnMenu::LoadList( void )
 
 					strncpy( item->path, path, sizeof( item->path ) - 1 );
 					item->path[sizeof( item->path ) - 1] = 0;
+					MakeCategory( item->path, item->category, sizeof( item->category ));
 
 					m_iPropCount++;
 				}
@@ -223,21 +281,24 @@ void CHudSpawnMenu::LoadList( void )
 
 	gEngfuncs.COM_FreeFile( data );
 
-	SetStatus( "spawnlist loaded: props" );
+	BuildCategories( );
+	RebuildFilter( );
+	SetStatus( "spawnlist loaded" );
 }
 
-int CHudSpawnMenu::GetCount( void ) const
+int CHudSpawnMenu::GetRawCount( void ) const
 {
 	switch( m_iTab )
 	{
 	case TAB_PROPS:   return m_iPropCount;
 	case TAB_NPC:     return NPC_COUNT;
 	case TAB_WEAPONS: return WEAPON_COUNT;
+	case TAB_TOOLS:   return 0;
 	}
 	return 0;
 }
 
-const char *CHudSpawnMenu::GetName( int index ) const
+const char *CHudSpawnMenu::GetRawName( int index ) const
 {
 	if( index < 0 )
 		return "";
@@ -251,7 +312,7 @@ const char *CHudSpawnMenu::GetName( int index ) const
 	return "";
 }
 
-const char *CHudSpawnMenu::GetPath( int index ) const
+const char *CHudSpawnMenu::GetRawPath( int index ) const
 {
 	if( index < 0 )
 		return "";
@@ -265,6 +326,124 @@ const char *CHudSpawnMenu::GetPath( int index ) const
 	return "";
 }
 
+const char *CHudSpawnMenu::GetRawCategory( int index ) const
+{
+	switch( m_iTab )
+	{
+	case TAB_PROPS:   return index >= 0 && index < m_iPropCount ? m_Props[index].category : "";
+	case TAB_NPC:     return "NPC";
+	case TAB_WEAPONS: return "WEAPONS";
+	case TAB_TOOLS:   return "TOOLS";
+	}
+	return "";
+}
+
+void CHudSpawnMenu::BuildCategories( void )
+{
+	m_iCategoryCount = 0;
+	strcpy( m_Categories[m_iCategoryCount++], "ALL" );
+
+	if( m_iTab != TAB_PROPS )
+	{
+		if( m_iCategory >= m_iCategoryCount )
+			m_iCategory = 0;
+		return;
+	}
+
+	for( int i = 0; i < m_iPropCount && m_iCategoryCount < MAX_CATEGORIES; i++ )
+	{
+		const char *cat = m_Props[i].category;
+		bool found = false;
+
+		if( !cat[0] )
+			continue;
+		for( int j = 1; j < m_iCategoryCount; j++ )
+		{
+			if( !strcmp( m_Categories[j], cat ))
+			{
+				found = true;
+				break;
+			}
+		}
+		if( !found )
+			strncpy( m_Categories[m_iCategoryCount++], cat, sizeof( m_Categories[0] ) - 1 );
+	}
+
+	if( m_iCategory >= m_iCategoryCount )
+		m_iCategory = 0;
+}
+
+bool CHudSpawnMenu::MatchesFilter( int rawIndex ) const
+{
+	if( rawIndex < 0 || rawIndex >= GetRawCount( ))
+		return false;
+
+	if( m_iCategory > 0 && m_iCategory < m_iCategoryCount )
+	{
+		if( strcmp( GetRawCategory( rawIndex ), m_Categories[m_iCategory] ) != 0 )
+			return false;
+	}
+
+	if( m_szSearch[0] )
+	{
+		if( !ContainsI( GetRawName( rawIndex ), m_szSearch ) &&
+		    !ContainsI( GetRawPath( rawIndex ), m_szSearch ))
+			return false;
+	}
+
+	return true;
+}
+
+void CHudSpawnMenu::RebuildFilter( void )
+{
+	m_iFilteredCount = 0;
+
+	for( int i = 0; i < GetRawCount( ) && m_iFilteredCount < MAX_SPAWN_ITEMS; i++ )
+	{
+		if( MatchesFilter( i ))
+			m_Filtered[m_iFilteredCount++] = i;
+	}
+
+	m_iScroll = 0;
+}
+
+void CHudSpawnMenu::SetTab( int tab )
+{
+	if( tab < 0 || tab >= TAB_COUNT )
+		return;
+
+	m_iTab = tab;
+	m_iCategory = 0;
+	m_iScroll = 0;
+	m_bSearchFocus = true;
+	BuildCategories( );
+	RebuildFilter( );
+}
+
+void CHudSpawnMenu::AppendSearch( int ch )
+{
+	size_t len = strlen( m_szSearch );
+
+	if( len + 1 >= sizeof( m_szSearch ))
+		return;
+
+	m_szSearch[len] = (char)ch;
+	m_szSearch[len + 1] = 0;
+	m_bSearchFocus = true;
+	RebuildFilter( );
+}
+
+void CHudSpawnMenu::BackspaceSearch( void )
+{
+	size_t len = strlen( m_szSearch );
+
+	if( len > 0 )
+	{
+		m_szSearch[len - 1] = 0;
+		RebuildFilter( );
+	}
+}
+
 // --------------------------------------------------------------- state
 void CHudSpawnMenu::Open( void )
 {
@@ -272,17 +451,18 @@ void CHudSpawnMenu::Open( void )
 		return;
 
 	m_bOpen = true;
-	m_iTab = TAB_PROPS;
-	m_iScroll = 0;
+	m_List.scroll = 0;
 	m_flCursorX = ScreenWidth * 0.5f;
 	m_flCursorY = ScreenHeight * 0.5f;
 	gEngfuncs.GetViewAngles( m_flOpenAngles );
-	SetStatus( "Q/Esc close, mouse click spawn, wheel scroll" );
+	SetTab( TAB_PROPS );
+	SetStatus( "Type to search, Q/Esc close, click to spawn" );
 }
 
 void CHudSpawnMenu::Close( void )
 {
 	m_bOpen = false;
+	m_bSearchFocus = false;
 }
 
 void CHudSpawnMenu::SetStatus( const char *text )
@@ -297,20 +477,33 @@ void CHudSpawnMenu::SetStatus( const char *text )
 void CHudSpawnMenu::Scroll( int delta )
 {
 	int count = GetCount( );
-	int visible = m_RowH > 0 ? ( m_ListH / m_RowH ) : 8;
-	int maxScroll;
-
-	if( visible < 1 )
-		visible = 1;
-	maxScroll = count - visible;
-	if( maxScroll < 0 )
-		maxScroll = 0;
+	int maxScroll = m_List.MaxScroll( count );
 
 	m_iScroll += delta;
 	if( m_iScroll < 0 )
 		m_iScroll = 0;
 	if( m_iScroll > maxScroll )
 		m_iScroll = maxScroll;
+	m_List.scroll = m_iScroll;
+}
+
+int CHudSpawnMenu::GetCount( void ) const
+{
+	return m_iFilteredCount;
+}
+
+const char *CHudSpawnMenu::GetName( int index ) const
+{
+	if( index < 0 || index >= m_iFilteredCount )
+		return "";
+	return GetRawName( m_Filtered[index] );
+}
+
+const char *CHudSpawnMenu::GetPath( int index ) const
+{
+	if( index < 0 || index >= m_iFilteredCount )
+		return "";
+	return GetRawPath( m_Filtered[index] );
 }
 
 void CHudSpawnMenu::SpawnItem( int index )
@@ -329,8 +522,10 @@ void CHudSpawnMenu::SpawnItem( int index )
 		snprintf( cmd, sizeof( cmd ), "gmod_spawn %s", id );
 	else if( m_iTab == TAB_NPC )
 		snprintf( cmd, sizeof( cmd ), "gmod_spawn_npc %s", id );
-	else
+	else if( m_iTab == TAB_WEAPONS )
 		snprintf( cmd, sizeof( cmd ), "gmod_give %s", id );
+	else
+		return;
 
 	gEngfuncs.pfnServerCmd( cmd );
 
@@ -344,7 +539,11 @@ bool CHudSpawnMenu::HandleKey( int down, int keynum, const char *binding )
 	if( !m_bOpen )
 		return false;
 
-	(void)binding;
+	if( down && binding && strstr( binding, "spawnmenu" ))
+	{
+		Close( );
+		return true;
+	}
 
 	switch( keynum )
 	{
@@ -368,16 +567,20 @@ bool CHudSpawnMenu::HandleKey( int down, int keynum, const char *binding )
 			Scroll( 3 );
 		return true;
 
-	case '1':
-		if( down ) { m_iTab = TAB_PROPS; m_iScroll = 0; }
+	case K_TAB:
+		if( down )
+			SetTab(( m_iTab + 1 ) % TAB_COUNT );
 		return true;
 
-	case '2':
-		if( down ) { m_iTab = TAB_NPC; m_iScroll = 0; }
+	case K_BACKSPACE:
+		if( down )
+			BackspaceSearch( );
 		return true;
 
-	case '3':
-		if( down ) { m_iTab = TAB_WEAPONS; m_iScroll = 0; }
+	case K_ENTER:
+	case K_KP_ENTER:
+		if( down && GetCount( ) > 0 )
+			SpawnItem( 0 );
 		return true;
 
 	case K_LEFTARROW:
@@ -392,10 +595,18 @@ bool CHudSpawnMenu::HandleKey( int down, int keynum, const char *binding )
 	case K_DOWNARROW:
 		if( down ) m_flCursorY += 40.0f;
 		break;
-	case K_ENTER:
-	case K_KP_ENTER:
-		if( down )
-			OnClick((int)m_flCursorX, (int)m_flCursorY );
+	}
+
+	// Digits switch tabs while the search box is empty; otherwise they are text.
+	if( down && !m_szSearch[0] && keynum >= '1' && keynum <= '4' )
+	{
+		SetTab( keynum - '1' );
+		return true;
+	}
+
+	if( down && keynum >= 32 && keynum < 127 )
+	{
+		AppendSearch( keynum );
 		return true;
 	}
 
@@ -463,65 +674,59 @@ void CHudSpawnMenu::BlockInput( struct usercmd_s *cmd )
 
 void CHudSpawnMenu::OnClick( int mx, int my )
 {
-	int visible;
-	int index;
-
 	for( int i = 0; i < TAB_COUNT; i++ )
 	{
-		if( HitRect( m_TabRect[i], mx, my ))
+		if( m_TabButtons[i].Contains( mx, my ))
 		{
-			m_iTab = i;
-			m_iScroll = 0;
+			SetTab( i );
 			return;
 		}
 	}
 
-	if( HitRect( m_UndoRect, mx, my ))
+	for( int i = 0; i < m_iCategoryCount; i++ )
+	{
+		if( m_CategoryButtons[i].Contains( mx, my ))
+		{
+			m_iCategory = i;
+			RebuildFilter( );
+			return;
+		}
+	}
+
+	if( m_SearchRect.Contains( mx, my ))
+	{
+		m_bSearchFocus = true;
+		return;
+	}
+
+	if( m_UndoButton.Contains( mx, my ))
 	{
 		gEngfuncs.pfnServerCmd( "gmod_undo" );
 		SetStatus( "Undo" );
 		return;
 	}
 
-	if( HitRect( m_CleanupRect, mx, my ))
+	if( m_CleanupButton.Contains( mx, my ))
 	{
 		gEngfuncs.pfnServerCmd( "gmod_cleanup" );
 		SetStatus( "Cleanup" );
 		return;
 	}
 
-	if( HitRect( m_CloseRect, mx, my ))
+	if( m_CloseButton.Contains( mx, my ))
 	{
 		Close( );
 		return;
 	}
 
-	if( m_RowH <= 0 || m_ListW <= 0 || m_ListH <= 0 )
-		return;
-
-	visible = m_ListH / m_RowH;
-	if( visible < 1 )
-		visible = 1;
-
-	if( mx >= m_ListX && mx < m_ListX + m_ListW &&
-	    my >= m_ListY && my < m_ListY + visible * m_RowH )
-	{
-		index = m_iScroll + ( my - m_ListY ) / m_RowH;
-		if( index >= 0 && index < GetCount( ))
-			SpawnItem( index );
-	}
+	int index = m_List.IndexAt( mx, my, GetCount( ));
+	if( index >= 0 )
+		SpawnItem( index );
 }
 
 // --------------------------------------------------------------- drawing
 int CHudSpawnMenu::Draw( float flTime )
 {
-	int sw, sh, pw, ph, px, py;
-	int tabW, tabY, tabH;
-	int listX, listY, listW, listH;
-	int visible, count, maxScroll;
-	int shown, btnY, btnH;
-	struct tagPOINT pt;
-
 	if( !m_bOpen )
 		return 1;
 
@@ -532,153 +737,145 @@ int CHudSpawnMenu::Draw( float flTime )
 		return 1;
 	}
 
-	sw = ScreenWidth;
-	sh = ScreenHeight;
-	pw = Q_min( 640, sw - 80 );
-	if( pw < 360 )
-		pw = 360;
-	ph = sh - 120;
-	if( ph < 260 )
-		ph = 260;
-	px = ( sw - pw ) / 2;
-	py = 60;
+	gUi.Update( );
 
-	m_PanelX = px;
-	m_PanelY = py;
-	m_PanelW = pw;
-	m_PanelH = ph;
+	int sw = gUi.Width( );
+	int sh = gUi.Height( );
+	int pw = Q_min( gUi.Px( 640 ), sw - gUi.Px( 80 ));
+	int ph = sh - gUi.Px( 120 );
+	if( pw < gUi.Px( 360 )) pw = gUi.Px( 360 );
+	if( ph < gUi.Px( 260 )) ph = gUi.Px( 260 );
+	int px = ( sw - pw ) / 2;
+	int py = gUi.Px( 60 );
 
-	// dim the world a little and draw the panel
-	gEngfuncs.pfnFillRGBABlend( 0, 0, sw, sh, 0, 0, 0, 120 );
-	gEngfuncs.pfnFillRGBABlend( px, py, pw, ph, 12, 14, 18, 235 );
-	FillRGBA( px, py, pw, 2, 245, 170, 60, 255 );
-	FillRGBA( px, py + ph - 2, pw, 2, 60, 66, 80, 255 );
-	FillRGBA( px, py, 2, ph, 60, 66, 80, 255 );
-	FillRGBA( px + pw - 2, py, 2, ph, 60, 66, 80, 255 );
+	m_Panel.rect.x = px;
+	m_Panel.rect.y = py;
+	m_Panel.rect.w = pw;
+	m_Panel.rect.h = ph;
+	m_Panel.title = "SPAWN MENU";
 
-	DrawText( px + 14, py + 10, "SPAWN MENU", 245, 200, 120 );
-	DrawText( px + pw - 170, py + 10, "Q / ESC to close", 150, 160, 175 );
+	gUi.Dim( 120 );
+	m_Panel.Draw( gUi );
+
+	const char *hint = "Q / ESC close";
+	gUi.Text( px + pw - gUi.Px( 14 ) - gUi.TextWidth( hint ), py + gUi.Px( 10 ), hint, 150, 160, 175 );
+
+	// search box
+	m_SearchRect.x = px + gUi.Px( 14 );
+	m_SearchRect.y = py + gUi.Px( 34 );
+	m_SearchRect.w = pw - gUi.Px( 28 );
+	m_SearchRect.h = gUi.Px( 28 );
+	gUi.Fill( m_SearchRect, 24, 28, 36, 230 );
+	if( m_bSearchFocus )
+		gUi.Fill( m_SearchRect.x, m_SearchRect.y + m_SearchRect.h - gUi.Px( 2 ), m_SearchRect.w, gUi.Px( 2 ), 245, 170, 60, 220 );
+
+	gUi.Text( m_SearchRect.x + gUi.Px( 10 ), m_SearchRect.y + gUi.Px( 7 ), "SEARCH", 150, 165, 185 );
+	int searchTextX = m_SearchRect.x + gUi.Px( 10 ) + gUi.TextWidth( "SEARCH" ) + gUi.Px( 10 );
+	if( m_szSearch[0] )
+	{
+		gUi.Text( searchTextX, m_SearchRect.y + gUi.Px( 7 ), m_szSearch, 235, 235, 235 );
+		if( m_bSearchFocus && ((int)( flTime * 2.0f ) & 1 ))
+			gUi.Fill( searchTextX + gUi.TextWidth( m_szSearch ) + 1, m_SearchRect.y + gUi.Px( 6 ), 2, m_SearchRect.h - gUi.Px( 12 ), 245, 170, 60, 255 );
+	}
+	else
+	{
+		gUi.Text( searchTextX, m_SearchRect.y + gUi.Px( 7 ), "type name / model path...", 120, 128, 140 );
+	}
 
 	// tabs
-	tabW = Q_min( 140, ( pw - 28 ) / 3 );
-	tabY = py + 34;
-	tabH = 28;
+	int tabY = m_SearchRect.y + m_SearchRect.h + gUi.Px( 8 );
+	int tabH = gUi.Px( 28 );
+	int tabW = ( pw - gUi.Px( 28 ) - gUi.Px( 6 ) * ( TAB_COUNT - 1 )) / TAB_COUNT;
 	for( int i = 0; i < TAB_COUNT; i++ )
 	{
-		int tx = px + 14 + i * ( tabW + 6 );
-		bool active = ( i == m_iTab );
-
-		m_TabRect[i][0] = tx;
-		m_TabRect[i][1] = tabY;
-		m_TabRect[i][2] = tabW;
-		m_TabRect[i][3] = tabH;
-
-		gEngfuncs.pfnFillRGBABlend( tx, tabY, tabW, tabH,
-			active ? 40 : 20, active ? 44 : 24, active ? 54 : 30, 230 );
-		if( active )
-			FillRGBA( tx, tabY + tabH - 3, tabW, 3, 245, 170, 60, 255 );
-		DrawText( tx + 10, tabY + 6, g_Tabs[i],
-			active ? 255 : 170, active ? 220 : 180, active ? 150 : 190 );
+		m_TabButtons[i].rect.x = px + gUi.Px( 14 ) + i * ( tabW + gUi.Px( 6 ));
+		m_TabButtons[i].rect.y = tabY;
+		m_TabButtons[i].rect.w = tabW;
+		m_TabButtons[i].rect.h = tabH;
+		m_TabButtons[i].label = g_Tabs[i];
+		m_TabButtons[i].active = ( i == m_iTab );
+		m_TabButtons[i].Draw( gUi, m_TabButtons[i].Contains((int)m_flCursorX, (int)m_flCursorY ));
 	}
 
-	// list geometry
-	listX = px + 14;
-	listY = tabY + tabH + 10;
-	listW = pw - 28;
-	listH = ph - ( listY - py ) - 76;
-	m_ListX = listX;
-	m_ListY = listY;
-	m_ListW = listW;
-	m_ListH = listH;
-	m_RowH = 24;
-
-	visible = listH / m_RowH;
-	if( visible < 1 )
-		visible = 1;
-
-	count = GetCount( );
-	maxScroll = count - visible;
-	if( maxScroll < 0 )
-		maxScroll = 0;
-	if( m_iScroll > maxScroll )
-		m_iScroll = maxScroll;
-	if( m_iScroll < 0 )
-		m_iScroll = 0;
-
-	// scrollbar
-	gEngfuncs.pfnFillRGBABlend( listX + listW - 8, listY, 6, listH, 30, 34, 42, 220 );
-	if( count > visible )
+	// categories
+	int catY = tabY + tabH + gUi.Px( 6 );
+	int catX = px + gUi.Px( 14 );
+	int catH = gUi.Px( 24 );
+	for( int i = 0; i < m_iCategoryCount && i < MAX_CATEGORIES; i++ )
 	{
-		int thumbH = Q_max( 16, listH * visible / count );
-		int thumbY = listY + ( listH - thumbH ) * m_iScroll / Q_max( 1, maxScroll );
-		FillRGBA( listX + listW - 8, thumbY, 6, thumbH, 180, 140, 70, 230 );
+		int cw = gUi.TextWidth( m_Categories[i] ) + gUi.Px( 20 );
+		if( catX + cw > px + pw - gUi.Px( 14 ))
+			break;
+		m_CategoryButtons[i].rect.x = catX;
+		m_CategoryButtons[i].rect.y = catY;
+		m_CategoryButtons[i].rect.w = cw;
+		m_CategoryButtons[i].rect.h = catH;
+		m_CategoryButtons[i].label = m_Categories[i];
+		m_CategoryButtons[i].active = ( i == m_iCategory );
+		m_CategoryButtons[i].Draw( gUi, m_CategoryButtons[i].Contains((int)m_flCursorX, (int)m_flCursorY ));
+		catX += cw + gUi.Px( 6 );
 	}
 
-	// hover row
-	pt.x = (int)m_flCursorX;
-	pt.y = (int)m_flCursorY;
-	int hover = -1;
-	if( pt.x >= listX && pt.x < listX + listW &&
-	    pt.y >= listY && pt.y < listY + visible * m_RowH )
+	// list
+	int listX = px + gUi.Px( 14 );
+	int listY = catY + catH + gUi.Px( 8 );
+	int listW = pw - gUi.Px( 28 );
+	int listH = py + ph - gUi.Px( 52 ) - listY;
+	if( listH < gUi.Px( 24 ))
+		listH = gUi.Px( 24 );
+
+	m_List.rect.x = listX;
+	m_List.rect.y = listY;
+	m_List.rect.w = listW;
+	m_List.rect.h = listH;
+	m_List.rowHeight = gUi.Px( 24 );
+	m_List.scroll = m_iScroll;
+	m_List.Draw( gUi, GetCount( ), SpawnListText, this, (int)m_flCursorX, (int)m_flCursorY );
+
+	if( GetCount( ) == 0 )
 	{
-		hover = m_iScroll + ( pt.y - listY ) / m_RowH;
-		if( hover >= count )
-			hover = -1;
+		const char *empty;
+		if( m_iTab == TAB_TOOLS )
+			empty = "TOOLGUN — reserved for Stage 3";
+		else if( m_szSearch[0] )
+			empty = "no matches";
+		else
+			empty = "empty list (gmod_reload_spawnlist)";
+		gUi.Text( listX + gUi.Px( 10 ), listY + gUi.Px( 8 ), empty, 200, 120, 120 );
 	}
-
-	// only visible rows
-	shown = Q_min( visible, count - m_iScroll );
-	if( shown < 0 )
-		shown = 0;
-	for( int i = 0; i < shown; i++ )
-	{
-		int index = m_iScroll + i;
-		int ry = listY + i * m_RowH;
-
-		if( index == hover )
-			gEngfuncs.pfnFillRGBABlend( listX, ry, listW - 12, m_RowH - 2, 50, 56, 68, 230 );
-		else if( i & 1 )
-			gEngfuncs.pfnFillRGBABlend( listX, ry, listW - 12, m_RowH - 2, 18, 20, 26, 180 );
-
-		DrawText( listX + 10, ry + 5, GetName( index ), 220, 225, 235 );
-	}
-
-	if( count == 0 )
-		DrawText( listX + 10, listY + 8, "empty list (gmod_reload_spawnlist)", 200, 120, 120 );
 
 	// buttons
-	btnY = py + ph - 44;
-	btnH = 30;
+	int btnY = py + ph - gUi.Px( 40 );
+	int btnH = gUi.Px( 28 );
+	m_UndoButton.rect.x = px + gUi.Px( 14 );
+	m_UndoButton.rect.y = btnY;
+	m_UndoButton.rect.w = gUi.Px( 140 );
+	m_UndoButton.rect.h = btnH;
+	m_UndoButton.label = "UNDO (Z)";
+	m_UndoButton.active = false;
+	m_UndoButton.Draw( gUi, m_UndoButton.Contains((int)m_flCursorX, (int)m_flCursorY ));
 
-	m_UndoRect[0] = px + 14;    m_UndoRect[1] = btnY; m_UndoRect[2] = 140; m_UndoRect[3] = btnH;
-	m_CleanupRect[0] = px + 164; m_CleanupRect[1] = btnY; m_CleanupRect[2] = 140; m_CleanupRect[3] = btnH;
-	m_CloseRect[0] = px + pw - 14 - 120; m_CloseRect[1] = btnY; m_CloseRect[2] = 120; m_CloseRect[3] = btnH;
+	m_CleanupButton.rect.x = px + gUi.Px( 164 );
+	m_CleanupButton.rect.y = btnY;
+	m_CleanupButton.rect.w = gUi.Px( 140 );
+	m_CleanupButton.rect.h = btnH;
+	m_CleanupButton.label = "CLEANUP";
+	m_CleanupButton.active = false;
+	m_CleanupButton.Draw( gUi, m_CleanupButton.Contains((int)m_flCursorX, (int)m_flCursorY ));
 
-	const int rects[3][4] =
-	{
-		{ m_UndoRect[0], m_UndoRect[1], m_UndoRect[2], m_UndoRect[3] },
-		{ m_CleanupRect[0], m_CleanupRect[1], m_CleanupRect[2], m_CleanupRect[3] },
-		{ m_CloseRect[0], m_CloseRect[1], m_CloseRect[2], m_CloseRect[3] },
-	};
-	const char *labels[3] = { "UNDO (Z)", "CLEANUP", "CLOSE" };
-
-	for( int i = 0; i < 3; i++ )
-	{
-		bool over = HitRect( rects[i], pt.x, pt.y );
-		gEngfuncs.pfnFillRGBABlend( rects[i][0], rects[i][1], rects[i][2], rects[i][3],
-			over ? 60 : 30, over ? 66 : 34, over ? 80 : 42, 240 );
-		DrawText( rects[i][0] + 10, rects[i][1] + 8, labels[i],
-			over ? 255 : 210, over ? 220 : 190, over ? 150 : 170 );
-	}
+	m_CloseButton.rect.x = px + pw - gUi.Px( 14 ) - gUi.Px( 120 );
+	m_CloseButton.rect.y = btnY;
+	m_CloseButton.rect.w = gUi.Px( 120 );
+	m_CloseButton.rect.h = btnH;
+	m_CloseButton.label = "CLOSE";
+	m_CloseButton.active = false;
+	m_CloseButton.Draw( gUi, m_CloseButton.Contains((int)m_flCursorX, (int)m_flCursorY ));
 
 	// status line
 	if( m_szStatus[0] && m_flStatusTime > flTime )
-		DrawText( px + 14, py + ph - 70, m_szStatus, 190, 200, 215 );
+		gUi.Text( px + gUi.Px( 14 ), py + ph - gUi.Px( 66 ), m_szStatus, 190, 200, 215 );
 
-	// custom cursor
-	FillRGBA( pt.x - 1, pt.y - 8, 2, 16, 255, 255, 255, 230 );
-	FillRGBA( pt.x - 8, pt.y - 1, 16, 2, 255, 255, 255, 230 );
-	FillRGBA( pt.x - 2, pt.y - 2, 4, 4, 245, 170, 60, 255 );
+	gUi.Cursor((int)m_flCursorX, (int)m_flCursorY );
 
 	return 1;
 }

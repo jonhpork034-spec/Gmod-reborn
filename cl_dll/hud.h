@@ -30,6 +30,10 @@
 #include "cl_dll.h"
 #include "ammo.h"
 #include "cvardef.h"
+#include "ui/ui_context.h"
+#include "ui/ui_panel.h"
+#include "ui/ui_list.h"
+#include "ui/ui_button.h"
 
 #define DHN_DRAWZERO 1
 #define DHN_2DIGITS  2
@@ -587,16 +591,19 @@ public:
 	void Toggle( void ) { if( m_bOpen ) Close(); else Open(); }
 	void Reload( void );
 
+	// Used by CUiList's text callback.
+	const char *DisplayName( int index ) const { return GetName( index ); }
+
 private:
-	enum { TAB_PROPS = 0, TAB_NPC, TAB_WEAPONS, TAB_COUNT };
+	enum { TAB_PROPS = 0, TAB_NPC, TAB_WEAPONS, TAB_TOOLS, TAB_COUNT };
+	enum { MAX_SPAWN_ITEMS = 128, MAX_CATEGORIES = 16, SEARCH_MAX = 48 };
 
 	struct Item
 	{
 		char name[48];
 		char path[64];
+		char category[24];
 	};
-
-	static const int MAX_SPAWN_ITEMS = 128;
 
 	Item m_Props[MAX_SPAWN_ITEMS];
 	int m_iPropCount;
@@ -610,25 +617,47 @@ private:
 	char m_szStatus[96];
 	float m_flStatusTime;
 
-	// layout cached from the last Draw() for hit-testing
-	int m_PanelX, m_PanelY, m_PanelW, m_PanelH;
-	int m_TabRect[TAB_COUNT][4];
-	int m_ListX, m_ListY, m_ListW, m_ListH, m_RowH;
-	int m_UndoRect[4];
-	int m_CleanupRect[4];
-	int m_CloseRect[4];
+	// search / category filter
+	char m_szSearch[SEARCH_MAX];
+	bool m_bSearchFocus;
+	int m_iCategory;
+	char m_Categories[MAX_CATEGORIES][24];
+	int m_iCategoryCount;
+	int m_Filtered[MAX_SPAWN_ITEMS];
+	int m_iFilteredCount;
+
+	// widgets (rects cached each Draw)
+	CUiPanel m_Panel;
+	CUiList m_List;
+	CUiButton m_TabButtons[TAB_COUNT];
+	CUiButton m_CategoryButtons[MAX_CATEGORIES];
+	CUiButton m_UndoButton;
+	CUiButton m_CleanupButton;
+	CUiButton m_CloseButton;
+	UiRect m_SearchRect;
 
 	void LoadList( void );
 	void Open( void );
 	void Close( void );
 	void SetStatus( const char *text );
+	void SetTab( int tab );
+	void BuildCategories( void );
+	void RebuildFilter( void );
+	bool MatchesFilter( int rawIndex ) const;
+	void AppendSearch( int ch );
+	void BackspaceSearch( void );
+
+	int GetRawCount( void ) const;
+	const char *GetRawName( int index ) const;
+	const char *GetRawPath( int index ) const;
+	const char *GetRawCategory( int index ) const;
+
 	int GetCount( void ) const;
 	const char *GetName( int index ) const;
 	const char *GetPath( int index ) const;
 	void SpawnItem( int index );
 	void OnClick( int mx, int my );
 	void Scroll( int delta );
-	void DrawList( void );
 };
 
 //

@@ -86,7 +86,11 @@ cd ~/XASH/game_build
 ### Клиент (`cl_dll/`)
 
 - `spawnmenu.cpp` + `CHudSpawnMenu` (`hud.h`) — Q-меню: вкладки
-  Props/NPC/Weapons, виртуальный курсор, Undo/Cleanup/Reload.
+  Props/NPC/Weapons/Tools, поиск по имени/пути, фильтр по категориям из
+  путей моделей, виртуальный курсор, Undo/Cleanup/Reload.
+- `ui/` — переиспользуемые виджеты: `CUiContext` (масштабирование от
+  разрешения), `CUiPanel`, `CUiList`, `CUiButton`. Новые экраны собирать из
+  них, а не рисовать примитивы напрямую.
 - `hud_modern.cpp` + `CHudModern` — минималистичный HUD (здоровье, броня,
   патроны, слоты оружия, прицел) и компактные метрики FPS/props/physics ms
   в правом верхнем углу. Метрики управляются клиентским cvar `sbox_metrics`
@@ -162,7 +166,7 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15).
 
 ## Текущий этап
 
-Этапы 0–2 закрыты: рабочая база зафиксирована, `CPropSandbox` и
-`PhysgunController` вынесены, добавлены шина событий, `sbox_stats`/
-`sbox_selftest`/`sbox_stress`, headless-тест и HUD-метрики. Далее по плану:
-UI-каркас (Этап 3), Jolt (Этап 4), сеть/персистентность (Этап 5).
+Этапы 0–2 закрыты, UI-каркас Q-меню переведён на `cl_dll/ui/`:
+`CUiContext`/`CUiPanel`/`CUiList`/`CUiButton`, добавлены поиск, категории и
+пустая вкладка Tools. Далее по плану: наполнение Toolgun (Этап 3), Jolt
+(Этап 4), сеть/персистентность (Этап 5).
