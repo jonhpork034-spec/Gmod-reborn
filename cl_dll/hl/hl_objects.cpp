@@ -26,11 +26,87 @@
 #include "event_api.h"
 #include "entity_types.h"
 #include "r_efx.h"
+#include "../parsemsg.h"
 
 extern BEAM *pBeam;
 extern BEAM *pBeam2;
 extern TEMPENTITY *pFlare;	// Vit_amiN: egon's energy flare
 void HUD_GetLastOrg( float *org );
+
+struct PhysgunBeamState
+{
+	int	active;
+	int	targetEnt;
+	vec3_t	endPos;
+	float	lastTime;
+};
+
+static PhysgunBeamState g_PhysgunBeams[33];
+
+int __MsgFunc_PhysgunBeam( const char *pszName, int iSize, void *pbuf )
+{
+	BEGIN_READ( pbuf, iSize );
+	int playerIdx = READ_BYTE( );
+	int active = READ_BYTE( );
+	int targetEnt = READ_SHORT( );
+	float x = READ_COORD( );
+	float y = READ_COORD( );
+	float z = READ_COORD( );
+
+	if( playerIdx >= 1 && playerIdx <= 32 )
+	{
+		g_PhysgunBeams[playerIdx].active = active;
+		g_PhysgunBeams[playerIdx].targetEnt = targetEnt;
+		g_PhysgunBeams[playerIdx].endPos[0] = x;
+		g_PhysgunBeams[playerIdx].endPos[1] = y;
+		g_PhysgunBeams[playerIdx].endPos[2] = z;
+		g_PhysgunBeams[playerIdx].lastTime = gEngfuncs.GetClientTime( );
+	}
+	return 1;
+}
+
+static void UpdatePhysgunBeams( void )
+{
+	cl_entity_t *local = gEngfuncs.GetLocalPlayer( );
+	if( !local )
+		return;
+
+	float now = gEngfuncs.GetClientTime( );
+	int beamModel = gEngfuncs.pEventAPI->EV_FindModelIndex( "sprites/laserbeam.spr" );
+	if( beamModel <= 0 )
+		return;
+
+	for( int i = 1; i <= 32; i++ )
+	{
+		PhysgunBeamState *st = &g_PhysgunBeams[i];
+		if( st->active <= 0 )
+			continue;
+
+		if( now - st->lastTime > 0.25f || now < st->lastTime - 1.0f )
+		{
+			st->active = 0;
+			continue;
+		}
+
+		vec3_t end;
+		VectorCopy( st->endPos, end );
+
+		if( st->targetEnt > 0 )
+		{
+			cl_entity_t *target = gEngfuncs.GetEntityByIndex( st->targetEnt );
+			if( target && target->curstate.messagenum == local->curstate.messagenum )
+				VectorCopy( target->origin, end );
+		}
+
+		int startEnt = ( i == local->index ) ? ( i | 0x1000 ) : i;
+		float r = ( st->active == 2 ) ? 0.20f : 0.15f;
+		float g = ( st->active == 2 ) ? 0.80f : 0.45f;
+		float b = 1.0f;
+		float amp = ( st->active == 2 ) ? 0.08f : 0.14f;
+
+		gEngfuncs.pEfxAPI->R_BeamEntPoint( startEnt, end, beamModel, 0.025f, 2.2f, amp, 0.85f, 45.0f, 0, 0, r, g, b );
+	}
+}
 
 void UpdateBeams( void )
 {
@@ -111,4 +187,6 @@ void Game_AddObjects( void )
 {
 	if( pBeam || pBeam2 || pFlare )	// Vit_amiN: egon flare added
 		UpdateBeams();
+
+	UpdatePhysgunBeams();
 }

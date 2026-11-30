@@ -55,6 +55,9 @@ int CHudAmmoSecondary::VidInit( void )
 
 int CHudAmmoSecondary::Draw( float flTime )
 {
+	// Modern HUD has a single compact ammo card.
+	return 1;
+
 	if( ( gHUD.m_iHideHUDDisplay & ( HIDEHUD_WEAPONS | HIDEHUD_ALL ) ) )
 		return 1;
 

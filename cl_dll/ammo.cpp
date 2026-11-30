@@ -844,8 +844,18 @@ void CHudAmmo::UserCmd_PrevWeapon( void )
 //-------------------------------------------------------------------------
 // Drawing code
 //-------------------------------------------------------------------------
+int CHudAmmo::GetReserveAmmo( void ) const
+{
+	if( !m_pWeapon || m_pWeapon->iAmmoType < 0 )
+		return 0;
+	return gWR.CountAmmo( m_pWeapon->iAmmoType );
+}
+
 int CHudAmmo::Draw( float flTime )
 {
+	// Modern HUD draws weapon/ammo and slots itself.
+	return 1;
+
 	int a, x, y, r, g, b;
 	int AmmoWidth;
 

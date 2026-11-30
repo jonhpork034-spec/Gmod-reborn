@@ -33,6 +33,8 @@
 #include "weapons.h"
 #include "gamerules.h"
 #include "teamplay_gamerules.h"
+#include "sandbox_system.h"
+#include "physics_world.h"
 
 extern CGraph WorldGraph;
 extern CSoundEnt *pSoundEnt;
@@ -459,6 +461,7 @@ void CWorld::Spawn( void )
 void CWorld::Precache( void )
 {
 	g_pLastSpawn = NULL;
+	Phys_InitWorld( );
 #if 1
 	CVAR_SET_STRING( "sv_gravity", "800" ); // 67ft/sec
 	CVAR_SET_STRING( "sv_stepsize", "18" );
@@ -515,6 +518,8 @@ void CWorld::Precache( void )
 	
 	PRECACHE_MODEL( "models/hgibs.mdl" );
 	PRECACHE_MODEL( "models/agibs.mdl" );
+
+	SBox_WorldPrecache();
 
 	PRECACHE_SOUND( "weapons/ric1.wav" );
 	PRECACHE_SOUND( "weapons/ric2.wav" );

@@ -24,6 +24,10 @@ extern "C"
 #include "const.h"
 #include "camera.h"
 #include "in_defs.h"
+#include "keydefs.h"
+#ifndef WEAPON_PHYSGUN
+#define WEAPON_PHYSGUN 16
+#endif
 //#include "view.h"
 #include <string.h>
 #include <ctype.h>
@@ -379,6 +383,27 @@ Return 1 to allow engine to process the key, otherwise, act on it as needed
 */
 int DLLEXPORT HUD_Key_Event( int down, int keynum, const char *pszCurrentBinding )
 {
+	if( gHUD.m_SpawnMenu.HandleKey( down, keynum, pszCurrentBinding ))
+		return 0;
+
+	if( down )
+	{
+		WEAPON *pWep = gHUD.m_Ammo.GetCurrentWeapon( );
+		if( pWep && pWep->iId == WEAPON_PHYSGUN && ( in_attack.state & 3 ))
+		{
+			if( keynum == K_MWHEELUP || ( pszCurrentBinding && !strcmp( pszCurrentBinding, "invprev" )))
+			{
+				gEngfuncs.pfnServerCmd( "physgun_dist 1" );
+				return 0;
+			}
+			if( keynum == K_MWHEELDOWN || ( pszCurrentBinding && !strcmp( pszCurrentBinding, "invnext" )))
+			{
+				gEngfuncs.pfnServerCmd( "physgun_dist -1" );
+				return 0;
+			}
+		}
+	}
+
 	if (gViewPort)
 		return gViewPort->KeyInput(down, keynum, pszCurrentBinding);
 	return 1;
@@ -892,6 +917,29 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		VectorCopy( oldangles, cmd->viewangles );
 	}
 
+	{
+		static bool s_bPhysgunRotateLock = false;
+		static float s_flPhysgunLockAngles[3] = { 0.0f, 0.0f, 0.0f };
+		WEAPON *pWep = gHUD.m_Ammo.GetCurrentWeapon( );
+
+		if( g_iAlive && !gHUD.m_SpawnMenu.IsOpen( ) && pWep && pWep->iId == WEAPON_PHYSGUN &&
+		    ( in_attack.state & 3 ) && ( in_use.state & 3 ))
+		{
+			if( !s_bPhysgunRotateLock )
+			{
+				s_bPhysgunRotateLock = true;
+				VectorCopy( viewangles, s_flPhysgunLockAngles );
+			}
+			gEngfuncs.SetViewAngles( s_flPhysgunLockAngles );
+			VectorCopy( s_flPhysgunLockAngles, oldangles );
+		}
+		else
+		{
+			s_bPhysgunRotateLock = false;
+		}
+	}
+
+	gHUD.m_SpawnMenu.BlockInput( cmd );
 }
 
 /*

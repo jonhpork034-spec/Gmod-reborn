@@ -288,11 +288,14 @@ int __MsgFunc_AllowSpec( const char *pszName, int iSize, void *pbuf )
 		return gViewPort->MsgFunc_AllowSpec( pszName, iSize, pbuf );
 	return 0;
 }
+
+extern int __MsgFunc_PhysgunBeam( const char *pszName, int iSize, void *pbuf );
  
 // This is called every time the DLL is loaded
 void CHud::Init( void )
 {
 	HOOK_MESSAGE( Logo );
+	HOOK_MESSAGE( PhysgunBeam );
 	HOOK_MESSAGE( ResetHUD );
 	HOOK_MESSAGE( GameMode );
 	HOOK_MESSAGE( InitHUD );
@@ -389,6 +392,8 @@ void CHud::Init( void )
 
 	m_MOTD.Init();
 	m_Scoreboard.Init();
+	m_Modern.Init();
+	m_SpawnMenu.Init();
 
 	m_Menu.Init();
 
@@ -583,6 +588,8 @@ void CHud::VidInit( void )
 	GetClientVoiceMgr()->VidInit();
 	m_MOTD.VidInit();
 	m_Scoreboard.VidInit();
+	m_Modern.VidInit();
+	m_SpawnMenu.VidInit();
 }
 
 int CHud::MsgFunc_Logo( const char *pszName,  int iSize, void *pbuf )

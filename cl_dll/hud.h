@@ -131,6 +131,12 @@ public:
 	void _cdecl UserCmd_NextWeapon( void );
 	void _cdecl UserCmd_PrevWeapon( void );
 
+	// modern HUD accessors
+	WEAPON *GetCurrentWeapon( void ) { return m_pWeapon; }
+	int GetWeaponSlot( void ) const { return m_pWeapon ? m_pWeapon->iSlot : -1; }
+	int GetClip( void ) const { return m_pWeapon ? m_pWeapon->iClip : -1; }
+	int GetReserveAmmo( void ) const;
+
 private:
 	float m_fFade;
 	RGBA  m_rgba;
@@ -380,7 +386,8 @@ public:
 	int VidInit( void );
 	int Draw( float flTime );
 	int MsgFunc_Battery( const char *pszName,  int iSize, void *pbuf );
-	
+	int GetArmor( void ) const { return m_iBat; }
+
 private:
 	HSPRITE m_hSprite1;
 	HSPRITE m_hSprite2;
@@ -527,6 +534,95 @@ private:
 
 //
 //-----------------------------------------------------
+// Modern minimalist HUD: health/armor/ammo cards, crosshair and weapon slots.
+//
+class CHudModern : public CHudBase
+{
+public:
+	int Init( void );
+	int VidInit( void );
+	int Draw( float flTime );
+	void Think( void );
+
+private:
+	float m_flHealthBar;
+	float m_flArmorBar;
+	float m_flAmmoBar;
+	int m_iLastHealth;
+	int m_iLastArmor;
+
+	void DrawCard( int x, int y, int w, int h, int ar, int ag, int ab );
+	void DrawBigNumber( int x, int y, int w, int h, int value, int r, int g, int b, int a );
+	void DrawSegment( int x, int y, int w, int h, int digit, int r, int g, int b, int a );
+	void DrawLabel( int x, int y, const char *text, int r, int g, int b );
+	void DrawCrosshair( void );
+	void DrawSlots( void );
+};
+
+//
+//-----------------------------------------------------
+// Sandbox spawn menu (Q): cached model list, viewport-culled rows.
+//
+class CHudSpawnMenu : public CHudBase
+{
+public:
+	int Init( void );
+	int VidInit( void );
+	int Draw( float flTime );
+	void Reset( void );
+
+	bool IsOpen( void ) const { return m_bOpen; }
+	bool HandleKey( int down, int keynum, const char *binding );
+	void BlockInput( struct usercmd_s *cmd );
+	void Toggle( void ) { if( m_bOpen ) Close(); else Open(); }
+	void Reload( void );
+
+private:
+	enum { TAB_PROPS = 0, TAB_NPC, TAB_WEAPONS, TAB_COUNT };
+
+	struct Item
+	{
+		char name[48];
+		char path[64];
+	};
+
+	static const int MAX_SPAWN_ITEMS = 128;
+
+	Item m_Props[MAX_SPAWN_ITEMS];
+	int m_iPropCount;
+	bool m_bListLoaded;
+
+	bool m_bOpen;
+	int m_iTab;
+	int m_iScroll;
+	float m_flOpenAngles[3];
+	float m_flCursorX, m_flCursorY;
+	char m_szStatus[96];
+	float m_flStatusTime;
+
+	// layout cached from the last Draw() for hit-testing
+	int m_PanelX, m_PanelY, m_PanelW, m_PanelH;
+	int m_TabRect[TAB_COUNT][4];
+	int m_ListX, m_ListY, m_ListW, m_ListH, m_RowH;
+	int m_UndoRect[4];
+	int m_CleanupRect[4];
+	int m_CloseRect[4];
+
+	void LoadList( void );
+	void Open( void );
+	void Close( void );
+	void SetStatus( const char *text );
+	int GetCount( void ) const;
+	const char *GetName( int index ) const;
+	const char *GetPath( int index ) const;
+	void SpawnItem( int index );
+	void OnClick( int mx, int my );
+	void Scroll( int delta );
+	void DrawList( void );
+};
+
+//
+//-----------------------------------------------------
 //
 class CHud
 {
@@ -599,6 +695,8 @@ public:
 	int GetSpriteIndex( const char *SpriteName );	// gets a sprite index, for use in the m_rghSprites[] array
 
 	CHudAmmo		m_Ammo;
+	CHudModern		m_Modern;
+	CHudSpawnMenu	m_SpawnMenu;
 	CHudHealth		m_Health;
 	CHudSpectator		m_Spectator;
 	CHudGeiger		m_Geiger;

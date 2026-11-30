@@ -78,6 +78,7 @@ public:
 #define WEAPON_TRIPMINE			13
 #define	WEAPON_SATCHEL			14
 #define	WEAPON_SNARK			15
+#define WEAPON_PHYSGUN			16
 
 #define WEAPON_ALLWEAPONS		(~(1<<WEAPON_SUIT))
 
@@ -1000,5 +1001,48 @@ public:
 
 private:
 	unsigned short m_usSnarkFire;
+};
+
+class CPhysgun : public CBasePlayerWeapon
+{
+public:
+	void Spawn( void );
+	void Precache( void );
+	int iItemSlot( void ) { return 1; }
+	int GetItemInfo( ItemInfo *p );
+	int AddToPlayer( CBasePlayer *pPlayer );
+
+	BOOL Deploy( void );
+	void Holster( int skiplocal = 0 );
+	void ItemPostFrame( void );
+	void PrimaryAttack( void );
+	void SecondaryAttack( void );
+	void WeaponIdle( void );
+
+	void AdjustDistance( int dir );
+
+	virtual BOOL UseDecrement( void )
+	{
+#if CLIENT_WEAPONS
+		return TRUE;
+#else
+		return FALSE;
+#endif
+	}
+
+private:
+#if !CLIENT_DLL
+	void ReleaseGrabbed( bool freeze );
+	void SendBeamState( int active, int targetEnt, const Vector &endPos, bool force );
+#endif
+	EHANDLE	m_hGrabbed;
+	Vector	m_vecGrabOffset;
+	Vector	m_vecLockAngles;
+	float	m_flHoldDistance;
+	float	m_flLastUpdate;
+	float	m_flNextBeamMsg;
+	bool	m_bBeamActive;
+	bool	m_bUsingRotate;
+	bool	m_bWaitRelease;
 };
 #endif // WEAPONS_H

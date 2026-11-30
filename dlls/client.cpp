@@ -28,6 +28,8 @@
 #include "cbase.h"
 #include "saverestore.h"
 #include "player.h"
+#include "sandbox_system.h"
+#include "physics_world.h"
 #include "spectator.h"
 #include "client.h"
 #include "soundent.h"
@@ -128,6 +130,7 @@ void ClientDisconnect( edict_t *pEntity )
 	UTIL_SetOrigin( &pEntity->v, pEntity->v.origin );
 
 	g_pGameRules->ClientDisconnected( pEntity );
+	SBox_OnClientDisconnect( pEntity );
 }
 
 // called by ClientKill and DeadThink
@@ -605,6 +608,10 @@ void ClientCommand( edict_t *pEntity )
 	{
 		// MenuSelect returns true only if the command is properly handled,  so don't print a warning
 	}
+	else if( SBox_HandleClientCommand( pEntity, pcmd ) )
+	{
+		// sandbox spawn/undo command
+	}
 	else if( FStrEq( pcmd, "VModEnable" ) )
 	{
 		// clear 'Unknown command: VModEnable' in singleplayer
@@ -715,7 +722,7 @@ void ServerDeactivate( void )
 	g_serveractive = 0;
 
 	// Peform any shutdown operations here...
-	//
+	Phys_ShutdownWorld( );
 }
 
 void ServerActivate( edict_t *pEdictList, int edictCount, int clientMax )
@@ -810,6 +817,8 @@ void StartFrame( void )
 
 	if( g_pGameRules )
 		g_pGameRules->Think();
+
+	Phys_Step( gpGlobals->frametime );
 
 	if( g_fGameOver )
 		return;

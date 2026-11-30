@@ -179,6 +179,9 @@ void CHudHealth::GetPainColor( int &r, int &g, int &b )
 
 int CHudHealth::Draw( float flTime )
 {
+	// Modern HUD draws health itself.
+	return 1;
+
 	int r, g, b;
 	int a = 0, x, y;
 	int HealthWidth;
