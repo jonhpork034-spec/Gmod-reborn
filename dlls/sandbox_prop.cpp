@@ -65,6 +65,12 @@ void CPropSandbox::Spawn( void )
 
 	SET_MODEL( ENT( pev ), STRING( m_iszModel ));
 	UTIL_SetSize( pev, m_vecMins, m_vecMaxs );
+	if( pev->maxs.x <= pev->mins.x || pev->maxs.y <= pev->mins.y || pev->maxs.z <= pev->mins.z )
+	{
+		// Never hand an empty bbox to Jolt (it would make a 0.05 m cube).
+		pev->mins = m_vecMins;
+		pev->maxs = m_vecMaxs;
+	}
 	UTIL_SetOrigin( pev, pev->origin );
 
 	m_pPhysBody = Phys_CreatePropBody( this );

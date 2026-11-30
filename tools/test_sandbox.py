@@ -183,13 +183,13 @@ def main() -> int:
 
     m = re.search(
         r"\[sbox\] test-final props=(\d+) npcs=(\d+) free_edicts=(\d+) "
-        r"physics_bodies=(\d+) phys_ms=([0-9.]+)",
+        r"physics_bodies=(\d+) phys_ms=([0-9.]+) prop_min_z=(-?[0-9.]+)",
         text,
     )
     if not m:
         errors.append("final stats marker missing")
     else:
-        props, npcs, free_edicts, bodies, phys_ms = m.groups()
+        props, npcs, free_edicts, bodies, phys_ms, min_z = m.groups()
         info(
             f"final: props={props} npcs={npcs} free_edicts={free_edicts} "
             f"bodies={bodies} phys={phys_ms} ms"
@@ -204,6 +204,8 @@ def main() -> int:
             errors.append("no free edicts left")
         if float(phys_ms) <= 0.0:
             errors.append("physics step time is zero")
+        if float(min_z) < -500.0:
+            errors.append(f"props fell through map: min_z={min_z}")
 
     if args.keep_log:
         info(f"log: {log_path}")

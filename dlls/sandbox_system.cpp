@@ -844,14 +844,35 @@ static int SBox_FreeEdicts( void )
 	return freeEdicts > 0 ? freeEdicts : 0;
 }
 
+static float SBox_MinPropZ( void )
+{
+	float minZ = 0.0f;
+	bool found = false;
+
+	for( int i = 1; i < gpGlobals->maxEntities; i++ )
+	{
+		edict_t *pent = INDEXENT( i );
+		if( FNullEnt( pent ) || pent->free || FBitSet( pent->v.flags, FL_KILLME ))
+			continue;
+		if( !SBox_IsPropSandbox( CBaseEntity::Instance( pent )))
+			continue;
+		if( !found || pent->v.origin.z < minZ )
+		{
+			minZ = pent->v.origin.z;
+			found = true;
+		}
+	}
+	return minZ;
+}
+
 static void SBox_PrintStats( const char *tag )
 {
 	int props = SBox_PropCountTotal( );
 	int npcs = SBox_CountAllNPCs( );
 	int bodies = Phys_GetBodyCount( );
 
-	SBox_ConsolePrint( "[sbox] %s props=%d npcs=%d free_edicts=%d physics_bodies=%d phys_ms=%.2f\n",
-		tag, props, npcs, SBox_FreeEdicts( ), bodies, Phys_GetLastStepMs( ));
+	SBox_ConsolePrint( "[sbox] %s props=%d npcs=%d free_edicts=%d physics_bodies=%d phys_ms=%.2f prop_min_z=%.0f\n",
+		tag, props, npcs, SBox_FreeEdicts( ), bodies, Phys_GetLastStepMs( ), SBox_MinPropZ( ));
 }
 
 static void SBox_ServerStatsCmd( void )
@@ -1027,9 +1048,9 @@ static void SBox_StressServer( int requestedProps, int requestedNPCs )
 	{
 		SBoxModel *entry = &g_Models[( i * 13 ) % g_iModelCount];
 		Vector origin = base + Vector(
-			(float)( ( i % 10 ) - 5 ) * 32.0f,
-			(float)( ( i / 10 ) - 4 ) * 32.0f,
-			(float)( i % 2 ) * 24.0f );
+			(float)( ( i % 9 ) - 4 ) * 15.0f,
+			(float)( ( i / 9 ) - 4 ) * 15.0f,
+			(float)( i % 3 ) * 16.0f );
 
 		CPropSandbox *pProp = CPropSandbox::CreateProp( entry, origin, Vector( 0, 0, 0 ), SBOX_SELFTEST_OWNER );
 		if( pProp )
@@ -1071,6 +1092,9 @@ static void SBox_RunTestMode( void )
 		SBox_ConsolePrint( "[sbox] test mode start (selftest + stress)\n" );
 		SBox_SelfTestCmd( );
 		SBox_StressServer( (int)Q_max( 0.0f, sbox_maxprops.value ), (int)Q_max( 0.0f, sbox_maxnpcs.value ));
+		// Give Jolt one second to settle the stress props before metrics.
+		for( int i = 0; i < 120; i++ )
+			Phys_Step( 1.0f / 60.0f );
 		return;
 	}
 
