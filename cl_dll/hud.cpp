@@ -290,12 +290,14 @@ int __MsgFunc_AllowSpec( const char *pszName, int iSize, void *pbuf )
 }
 
 extern int __MsgFunc_PhysgunBeam( const char *pszName, int iSize, void *pbuf );
+extern int __MsgFunc_SboxStats( const char *pszName, int iSize, void *pbuf );
  
 // This is called every time the DLL is loaded
 void CHud::Init( void )
 {
 	HOOK_MESSAGE( Logo );
 	HOOK_MESSAGE( PhysgunBeam );
+	HOOK_MESSAGE( SboxStats );
 	HOOK_MESSAGE( ResetHUD );
 	HOOK_MESSAGE( GameMode );
 	HOOK_MESSAGE( InitHUD );

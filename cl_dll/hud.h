@@ -543,6 +543,7 @@ public:
 	int VidInit( void );
 	int Draw( float flTime );
 	void Think( void );
+	void SetStats( int props, int npcs, int bodies, float physMs );
 
 private:
 	float m_flHealthBar;
@@ -551,6 +552,15 @@ private:
 	int m_iLastHealth;
 	int m_iLastArmor;
 
+	// Compact server/physics metrics overlay (sbox_metrics).
+	cvar_t *m_pCvarMetrics;
+	int m_iSboxProps;
+	int m_iSboxNPCs;
+	int m_iSboxBodies;
+	float m_flSboxPhysMs;
+	float m_flFpsSmooth;
+
+	void DrawMetrics( void );
 	void DrawCard( int x, int y, int w, int h, int ar, int ag, int ab );
 	void DrawBigNumber( int x, int y, int w, int h, int value, int r, int g, int b, int a );
 	void DrawSegment( int x, int y, int w, int h, int digit, int r, int g, int b, int a );

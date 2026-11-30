@@ -20,7 +20,17 @@ def configure(conf):
 			conf.fatal("Could not find hl.def")
 
 def build(bld):
-	excluded_files = ['mpstubb.cpp', 'stats.cpp', 'Wxdebug.cpp']
+	# Sandbox files are compiled separately so -Wall applies to them without
+	# flooding the legacy HLSDK sources with warnings.
+	sandbox_files = [
+		'sandbox_system.cpp',
+		'sandbox_prop.cpp',
+		'sandbox_events.cpp',
+		'physgun_controller.cpp',
+		'weapon_physgun.cpp',
+		'physics_world.cpp',
+	]
+	excluded_files = ['mpstubb.cpp', 'stats.cpp', 'Wxdebug.cpp'] + sandbox_files
 
 	source = bld.path.ant_glob('**/*.cpp', excl=excluded_files)
 	source += bld.path.parent.ant_glob([
@@ -45,6 +55,20 @@ def build(bld):
 		'../public'
 	]
 
+	# taskgen derives the env on creation, so scoped flags only affect
+	# sandbox objects; legacy sources keep the project defaults.
+	saved_cxxflags = bld.env.CXXFLAGS[:]
+	bld.env.append_unique( 'CXXFLAGS', ['-Wall', '-Wno-overloaded-virtual'] )
+	bld.stlib(
+		source   = sandbox_files,
+		target   = 'sandbox_core',
+		features = 'cxx',
+		includes = includes,
+		defines  = defines,
+		use      = 'vcs_info',
+	)
+	bld.env.CXXFLAGS = saved_cxxflags
+
 	if bld.env.DEST_OS != 'dos' and not bld.env.ANDROID_APK:
 		install_path = os.path.join(bld.env.GAMEDIR, bld.env.SERVER_INSTALL_DIR)
 	else:
@@ -67,7 +91,7 @@ def build(bld):
 		features = 'c cxx',
 		includes = includes,
 		defines  = defines,
-		use      = 'vcs_info',
+		use      = 'vcs_info sandbox_core',
 		install_path = install_path,
 		idx = bld.get_taskgen_count()
 	)

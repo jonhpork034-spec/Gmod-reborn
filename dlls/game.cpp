@@ -17,6 +17,7 @@
 #include "util.h"
 #include "game.h"
 #include "sandbox_system.h"
+#include "sandbox_events.h"
 #include "vcs_info.h"
 
 static cvar_t build_commit = { "sv_game_build_commit", g_VCSInfo_Commit };
@@ -893,6 +894,8 @@ void GameDLLInit( void )
 	CVAR_REGISTER( &sv_pushable_fixed_tick_fudge );
 
 	SBox_RegisterCVars();
+	SBoxEvents_Init();
+	SBox_RegisterServerCommands();
 
 	SERVER_COMMAND( "exec skill.cfg\n" );
 }

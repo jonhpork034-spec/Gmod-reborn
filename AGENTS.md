@@ -38,6 +38,18 @@ XASH_GAME_BUILD=/path tools/build.sh
 Smoke-тест поднимает dedicated-сервер на `+map test +port 27099` и ждёт в логе
 `player server started`. `Host_Error` или отсутствие маркера — ошибка.
 
+Расширенный headless-тест (selftest + стресс + прекеш + парсинг крашей):
+
+```sh
+python3 tools/test_sandbox.py
+python3 tools/test_sandbox.py --keep-log   # сохранить лог сервера
+```
+
+Скрипт выставляет `SBOX_TEST_MODE=1`; сервер после загрузки карты детерминированно
+прогоняет `sbox_selftest`, затем `sbox_stress 80 15`, печатает маркеры
+`[sbox] selftest PASS`, `[sbox] stress ...` и `[sbox] test-final ...`, после чего
+завершается. Ненулевой exit code — при любом `Host_Error`/краше или провале проверок.
+
 `menu_amd64.so` в `sandbox/cl_dlls/` собирается движком, а не этим
 репозиторием — не перезаписывать.
 
@@ -53,25 +65,33 @@ cd ~/XASH/game_build
 
 ### Сервер (`dlls/`)
 
+- `sandbox_prop.h/.cpp` — `CPropSandbox` целиком: спавн/think/урон/удаление,
+  хуки `OnPhysgun*`, счётчики пропов и аксессоры `SBox_GetPropBody`/
+  `SBox_SetPropBody`.
 - `sandbox_system.h/.cpp` — менеджер песочницы: прекеш `spawnlist.txt`,
-  per-player лимиты и Undo, спавн пропов/NPC/оружия, cleanup, обработка
-  клиентских команд. Внутри также живёт `CPropSandbox` (пока не вынесен).
-- `weapon_physgun.cpp` + `weapons.h` (`CPhysgun`, `WEAPON_PHYSGUN`) — физган:
-  ЛКМ захват/притягивание, колесо — дистанция, `E`+мышь — вращение,
-  ПКМ — заморозка. Состояние захвата хранится в оружии.
+  per-player лимиты и Undo, спавн пропов/NPC/оружия, cleanup, статистика,
+  selftest/стресс и обработка клиентских команд.
+- `sandbox_events.h/.cpp` — шина событий `OnPropRemoved`, `OnPropFrozen`,
+  `OnPlayerDisconnect`. `physics_world` подписывается на неё и не включает
+  `sandbox_system.cpp`; UI/метрики получают состояние через сеть/команды.
+- `physgun_controller.h/.cpp` — захват/перемещение/вращение/заморозка и всё
+  состояние физгана. `weapon_physgun.cpp` — тонкая оболочка (< 200 строк):
+  регистрация класса, модели/анимации, делегирование в контроллер.
 - `physics_world.h/.cpp` — абстракция физического мира. Сейчас заглушка,
   которая ведёт пул `PhysBody` (один на проп); симуляцию по-прежнему делает
   GoldSrc. Все `Phys_*` уже имеют финальные сигнатуры под Jolt.
-- Хуки `CPropSandbox::OnPhysgun*` — единственное место, где проп общается с
-  физикой/физганом. При интеграции Jolt менять нужно прежде всего их.
+  Дополнительно отдаёт `Phys_GetBodyCount`/`Phys_GetLastStepMs` для `sbox_stats`
+  и HUD-метрик.
 
 ### Клиент (`cl_dll/`)
 
 - `spawnmenu.cpp` + `CHudSpawnMenu` (`hud.h`) — Q-меню: вкладки
   Props/NPC/Weapons, виртуальный курсор, Undo/Cleanup/Reload.
 - `hud_modern.cpp` + `CHudModern` — минималистичный HUD (здоровье, броня,
-  патроны, слоты оружия, прицел). Штатные `CHudHealth`/`CHudAmmo::Draw`
-  отключены.
+  патроны, слоты оружия, прицел) и компактные метрики FPS/props/physics ms
+  в правом верхнем углу. Метрики управляются клиентским cvar `sbox_metrics`
+  (по умолчанию 1) и приходят серверным сообщением `SboxStats`.
+  Штатные `CHudHealth`/`CHudAmmo::Draw` отключены.
 - `input.cpp` — роутинг ввода: Q-меню перехватывает клавиши, колесо мыши
   управляет дистанцией физгана, при `E`+ЛКМ камера фиксируется для вращения.
 - `hl/hl_objects.cpp` — клиентский рендер луча `PhysgunBeam`.
@@ -86,13 +106,22 @@ cd ~/XASH/game_build
 | `sbox_maxnpcs` | 15 | NPC на игрока |
 | `sbox_spawndelay` | 0.15 | антиспам-задержка спавна, сек |
 | `sbox_precache_limit` | 120 | сколько моделей из `spawnlist.txt` прекешить |
+| `sbox_debug` | 0 | dev-режим: разрешает `gmod_stress` и подробные логи |
+| `sbox_test_mode` | 0 | headless-прогон selftest+stress (ставится `SBOX_TEST_MODE=1`) |
+
+Клиентский cvar: `sbox_metrics` (1 — показывать FPS/props/physics ms).
 
 Клиентские команды: `+spawnmenu` / `-spawnmenu` (Q), `gmod_undo` (Z),
 `gmod_cleanup`, `gmod_reload_spawnlist`.
 
 Серверные клиентские команды: `gmod_spawn <id>`, `gmod_spawn_npc <id>`,
 `gmod_give <weapon>`, `gmod_undo`, `gmod_cleanup`, `gmod_stress [n]`,
-`physgun_dist ±1`.
+`physgun_dist ±1`. `gmod_stress` — dev-команда: работает только при
+`sbox_debug 1`.
+
+Серверные консольные команды: `sbox_stats` (props/npcs/free edicts/physics
+bodies/phys ms), `sbox_selftest` (детерминированный spawn → физган → undo →
+cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15).
 
 ## Инварианты и подводные камни
 
@@ -118,7 +147,13 @@ cd ~/XASH/game_build
 
 - Не менять сигнатуры `Phys_*` без необходимости: это контракт для Jolt.
 - Не допускать обратной зависимости `physics_world` → `sandbox_system`.
-  Доступ к `CPropSandbox` идёт через `SBox_GetPropBody`/`SBox_SetPropBody`.
+  Доступ к `CPropSandbox` идёт через `sandbox_prop.h` и события
+  `sandbox_events.h`; `SBox_GetPropBody`/`SBox_SetPropBody` объявлены там же.
+- `sandbox_system`, `sandbox_prop`, `sandbox_events`, `physgun_controller`,
+  `weapon_physgun` и `physics_world` собираются в `sandbox_core` с `-Wall`;
+  новые файлы добавлять в список `sandbox_files` в `dlls/wscript`.
+- NPC в песочнице требуют `mp_allowmonsters 1`; менеджер выставляет это
+  автоматически перед спавном NPC.
 - Клиент не должен принимать игровую логику; сервер авторитетен.
 - Геймплейные фичи (Toolgun-режимы, NPC-AI, транспорт, Lua) отложены до
   стабилизации физики. Сначала — фундамент.
@@ -127,6 +162,7 @@ cd ~/XASH/game_build
 
 ## Текущий этап
 
-Этап 0 — зафиксировать рабочую базу. Далее по плану: вынос `CPropSandbox` и
-`PhysgunController` (Этап 1), тестовый стенд (Этап 2), UI-каркас (Этап 3),
-Jolt (Этап 4), сеть/персистентность (Этап 5).
+Этапы 0–2 закрыты: рабочая база зафиксирована, `CPropSandbox` и
+`PhysgunController` вынесены, добавлены шина событий, `sbox_stats`/
+`sbox_selftest`/`sbox_stress`, headless-тест и HUD-метрики. Далее по плану:
+UI-каркас (Этап 3), Jolt (Этап 4), сеть/персистентность (Этап 5).

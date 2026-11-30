@@ -819,6 +819,7 @@ void StartFrame( void )
 		g_pGameRules->Think();
 
 	Phys_Step( gpGlobals->frametime );
+	SBox_UpdateClientStats( );
 
 	if( g_fGameOver )
 		return;

@@ -31,6 +31,6 @@ void Phys_DestroyPropBody( CPropSandbox *pProp );
 int Phys_CreateWeld( CPropSandbox *pA, CPropSandbox *pB );
 void Phys_BreakConstraints( CPropSandbox *pProp );
 
-// Accessors implemented in sandbox_system.cpp because CPropSandbox lives there.
-PhysBody *SBox_GetPropBody( CPropSandbox *pProp );
-void SBox_SetPropBody( CPropSandbox *pProp, PhysBody *pBody );
+// Diagnostics for sbox_stats / HUD metrics.
+int Phys_GetBodyCount( void );
+float Phys_GetLastStepMs( void );

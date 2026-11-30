@@ -6,6 +6,7 @@
 #include "hud.h"
 #include "cl_util.h"
 #include "ammohistory.h"
+#include "parsemsg.h"
 
 static const char *ModernWeaponName( const char *name )
 {
@@ -66,6 +67,12 @@ int CHudModern::Init( void )
 	m_flAmmoBar = 0.0f;
 	m_iLastHealth = 100;
 	m_iLastArmor = 0;
+	m_iSboxProps = 0;
+	m_iSboxNPCs = 0;
+	m_iSboxBodies = 0;
+	m_flSboxPhysMs = 0.0f;
+	m_flFpsSmooth = 0.0f;
+	m_pCvarMetrics = gEngfuncs.pfnRegisterVariable( "sbox_metrics", "1", 0 );
 	m_iFlags = HUD_ACTIVE;
 
 	// The modern HUD draws its own crosshair.
@@ -84,6 +91,57 @@ int CHudModern::VidInit( void )
 
 void CHudModern::Think( void )
 {
+}
+
+void CHudModern::SetStats( int props, int npcs, int bodies, float physMs )
+{
+	m_iSboxProps = props;
+	m_iSboxNPCs = npcs;
+	m_iSboxBodies = bodies;
+	m_flSboxPhysMs = physMs;
+}
+
+int __MsgFunc_SboxStats( const char *pszName, int iSize, void *pbuf )
+{
+	(void)pszName;
+
+	BEGIN_READ( pbuf, iSize );
+	int props = READ_SHORT( );
+	int npcs = READ_SHORT( );
+	int bodies = READ_SHORT( );
+	float physMs = READ_COORD( );
+
+	gHUD.m_Modern.SetStats( props, npcs, bodies, physMs );
+	return 1;
+}
+
+void CHudModern::DrawMetrics( void )
+{
+	if( !m_pCvarMetrics || m_pCvarMetrics->value <= 0.0f )
+		return;
+
+	float s = ScreenHeight / 1080.0f;
+	if( s < 0.55f ) s = 0.55f;
+	if( s > 2.0f ) s = 2.0f;
+
+	char line[160];
+	snprintf( line, sizeof( line ), "FPS %3d   PROPS %3d   NPC %2d   PHYS %.2f ms",
+		(int)( m_flFpsSmooth + 0.5f ), m_iSboxProps, m_iSboxNPCs, m_flSboxPhysMs );
+
+	int w = 0, h = 0;
+	GetConsoleStringSize( line, &w, &h );
+
+	int margin = (int)( 18 * s );
+	int pad = (int)( 7 * s );
+	int x = ScreenWidth - margin - w - pad * 2;
+	int y = margin + pad;
+
+	if( x < 0 )
+		x = 0;
+
+	gEngfuncs.pfnFillRGBABlend( x, y - pad, w + pad * 2, h + pad * 2, 8, 10, 14, 185 );
+	gEngfuncs.pfnFillRGBABlend( x, y - pad, w + pad * 2, 1, 255, 255, 255, 22 );
+	DrawLabel( x + pad, y, line, 180, 210, 190 );
 }
 
 void CHudModern::DrawSegment( int x, int y, int w, int h, int digit,
@@ -258,6 +316,15 @@ int CHudModern::Draw( float flTime )
 	if( dt > 0.1f ) dt = 0.1f;
 	float lerp = Q_min( 1.0f, dt * 9.0f );
 
+	if( dt > 0.0001f )
+	{
+		float fps = 1.0f / dt;
+		if( m_flFpsSmooth <= 0.0f )
+			m_flFpsSmooth = fps;
+		else
+			m_flFpsSmooth += ( fps - m_flFpsSmooth ) * Q_min( 1.0f, dt * 4.0f );
+	}
+
 	m_flHealthBar += ( (float)health - m_flHealthBar ) * lerp;
 	m_flArmorBar += ( (float)armor - m_flArmorBar ) * lerp;
 	m_iLastHealth = health;
@@ -345,6 +412,7 @@ int CHudModern::Draw( float flTime )
 	// ---------------- CROSSHAIR / SLOTS ----------------
 	DrawCrosshair();
 	DrawSlots();
+	DrawMetrics();
 
 	return 1;
 }

@@ -15,27 +15,27 @@
 #include "cdll_dll.h"
 #include "enginecallback.h"
 #include "sandbox_system.h"
+#include "sandbox_prop.h"
+#include "sandbox_events.h"
 #include "physics_world.h"
 #include <math.h>
+#include <stdarg.h>
+#include <stdlib.h>
+
+extern int gmsgSboxStats;
 
 // ------------------------------------------------------------------ tunables
 #define SBOX_MAX_SPAWN      160
 #define SBOX_UNDO_MAX       128
 #define SBOX_EDICT_RESERVE  64
-#define SBOX_MAX_PLAYERS    33
+#define SBOX_SELFTEST_OWNER 32
 
+cvar_t sbox_debug           = { "sbox_debug",           "0",    FCVAR_ARCHIVE };
+cvar_t sbox_test_mode       = { "sbox_test_mode",       "0",    FCVAR_ARCHIVE };
 cvar_t sbox_maxprops        = { "sbox_maxprops",        "80",   FCVAR_ARCHIVE };
 cvar_t sbox_maxnpcs         = { "sbox_maxnpcs",         "15",   FCVAR_ARCHIVE };
 cvar_t sbox_spawndelay      = { "sbox_spawndelay",      "0.15", FCVAR_ARCHIVE };
 cvar_t sbox_precache_limit  = { "sbox_precache_limit",  "120",  FCVAR_ARCHIVE };
-
-struct SBoxModel
-{
-	char	name[64];
-	int	index;
-	Vector	mins;
-	Vector	maxs;
-};
 
 static SBoxModel	g_Models[SBOX_MAX_SPAWN];
 static int		g_iModelCount = 0;
@@ -43,7 +43,6 @@ static int		g_iModelCount = 0;
 static EHANDLE		g_Undo[SBOX_MAX_PLAYERS][SBOX_UNDO_MAX];
 static int		g_iUndoHead[SBOX_MAX_PLAYERS];
 static int		g_iUndoCount[SBOX_MAX_PLAYERS];
-static int		g_iPropCount[SBOX_MAX_PLAYERS];
 
 static float		g_flLastAction[SBOX_MAX_PLAYERS];
 
@@ -80,6 +79,19 @@ static const char *g_Weapons[] =
 #define SBOX_WEAPON_COUNT ((int)( sizeof( g_Weapons ) / sizeof( g_Weapons[0] )))
 
 // ------------------------------------------------------------------ helpers
+static void SBox_ConsolePrint( const char *fmt, ... )
+{
+	char buffer[1024];
+	va_list args;
+
+	va_start( args, fmt );
+	vsnprintf( buffer, sizeof( buffer ), fmt, args );
+	va_end( args );
+
+	if( g_engfuncs.pfnServerPrint )
+		g_engfuncs.pfnServerPrint( buffer );
+	ALERT( at_console, "%s", buffer );
+}
 static void SBox_Print( edict_t *pEntity, const char *msg )
 {
 	if( !pEntity )
@@ -160,6 +172,16 @@ static SBoxModel *SBox_FindModel( const char *model )
 static bool SBox_EdictsAvailable( void )
 {
 	return ( g_engfuncs.pfnNumberOfEntities() + SBOX_EDICT_RESERVE < gpGlobals->maxEntities );
+}
+
+// Sandbox must be able to spawn NPCs even though the stock multiplayer
+// default hides them; monster Spawn() checks FAllowMonsters().
+static void SBox_EnsureMonstersAllowed( void )
+{
+	cvar_t *pAllow = CVAR_GET_POINTER( "mp_allowmonsters" );
+
+	if( pAllow && pAllow->value == 0.0f )
+		CVAR_SET_FLOAT( "mp_allowmonsters", 1.0f );
 }
 
 // Never allow undoing/cleaning worldspawn, players, disconnected slots or
@@ -361,7 +383,7 @@ static void SBox_PrecacheList( void )
 
 	if( !data )
 	{
-		ALERT( at_console, "[sbox] spawnlist.txt not found, spawn menu will be empty\n" );
+		SBox_ConsolePrint( "[sbox] spawnlist.txt not found, spawn menu will be empty\n" );
 		return;
 	}
 
@@ -414,15 +436,18 @@ static void SBox_PrecacheList( void )
 					if( verified > 0 )
 					{
 						SBoxModel *entry = &g_Models[g_iModelCount];
-						strncpy( entry->name, model, sizeof( entry->name ) - 1 );
-						entry->name[sizeof( entry->name ) - 1] = 0;
+						size_t nameLen = strlen( model );
+						if( nameLen >= sizeof( entry->name ))
+							nameLen = sizeof( entry->name ) - 1;
+						memcpy( entry->name, model, nameLen );
+						entry->name[nameLen] = 0;
 						entry->index = verified;
 						SBox_ReadModelBounds( entry );
 						g_iModelCount++;
 					}
 					else
 					{
-						ALERT( at_console, "[sbox] skipping %s: precache failed\n", model );
+						SBox_ConsolePrint( "[sbox] skipping %s: precache failed\n", model );
 					}
 				}
 			}
@@ -434,12 +459,12 @@ static void SBox_PrecacheList( void )
 
 	g_engfuncs.pfnFreeFile( data );
 
-	ALERT( at_console, "[sbox] precached %d prop models (limit %d)\n", g_iModelCount, limit );
+	SBox_ConsolePrint( "[sbox] precached %d prop models (limit %d)\n", g_iModelCount, limit );
 }
 
 void SBox_WorldPrecache( void )
 {
-	memset( g_iPropCount, 0, sizeof( g_iPropCount ));
+	SBox_PropResetCounts( );
 	memset( g_iUndoHead, 0, sizeof( g_iUndoHead ));
 	memset( g_iUndoCount, 0, sizeof( g_iUndoCount ));
 	memset( g_Undo, 0, sizeof( g_Undo ));
@@ -450,290 +475,6 @@ void SBox_WorldPrecache( void )
 
 	for( int i = 0; i < SBOX_NPC_COUNT; i++ )
 		UTIL_PrecacheOther( g_NPCs[i].classname );
-}
-
-// ------------------------------------------------------------------ prop entity
-class CPropSandbox : public CBaseAnimating
-{
-public:
-	void Spawn( void );
-	void Precache( void ) {}
-	void Think( void );
-	void Killed( entvars_t *pevAttacker, int iGib );
-	void UpdateOnRemove( void );
-	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
-
-	// Physgun hooks (Stage 2: replace internals with Jolt Physics)
-	void OnPhysgunGrab( CBasePlayer *pPlayer );
-	void OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget, float flDeltaTime );
-	void OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta );
-	void OnPhysgunRelease( CBasePlayer *pPlayer );
-	void OnPhysgunFreeze( CBasePlayer *pPlayer );
-
-	static CPropSandbox *CreateProp( const SBoxModel *model, const Vector &origin, const Vector &angles, int ownerIndex );
-
-	string_t	m_iszModel;
-	Vector		m_vecMins;
-	Vector		m_vecMaxs;
-	bool		m_bCounted;
-	int		m_iOwnerIndex;
-	int		m_iHolderIndex;
-	bool		m_bFrozen;
-	bool		m_bHeld;
-	PhysBody	*m_pPhysBody;
-};
-
-LINK_ENTITY_TO_CLASS( prop_sandbox, CPropSandbox )
-
-CPropSandbox *CPropSandbox::CreateProp( const SBoxModel *model, const Vector &origin, const Vector &angles, int ownerIndex )
-{
-	edict_t *pent;
-	CPropSandbox *pProp;
-
-	if( !model )
-		return NULL;
-
-	pent = CREATE_NAMED_ENTITY( MAKE_STRING( "prop_sandbox" ));
-	if( FNullEnt( pent ))
-		return NULL;
-
-	pProp = (CPropSandbox *)GET_PRIVATE( pent );
-	if( !pProp )
-		return NULL;
-
-	pProp->m_iszModel = ALLOC_STRING( model->name );
-	pProp->m_vecMins = model->mins;
-	pProp->m_vecMaxs = model->maxs;
-	pProp->m_bCounted = false;
-	pProp->m_iOwnerIndex = ownerIndex;
-	pProp->m_iHolderIndex = 0;
-	pProp->m_bFrozen = false;
-	pProp->m_bHeld = false;
-	pProp->m_pPhysBody = NULL;
-	// Keep pev->owner NULL so traces (physgun/bullets) and player collisions hit this prop.
-	pProp->pev->owner = NULL;
-	pProp->pev->origin = origin;
-	pProp->pev->angles = angles;
-
-	DispatchSpawn( pent );
-	return pProp;
-}
-
-void CPropSandbox::Spawn( void )
-{
-	pev->solid = SOLID_BBOX;
-	pev->movetype = MOVETYPE_TOSS;
-	pev->takedamage = DAMAGE_YES;
-	pev->health = 35;
-	pev->gravity = 1.0f;
-	pev->friction = 0.8f;
-	pev->dmgtime = 0;
-
-	SET_MODEL( ENT( pev ), STRING( m_iszModel ));
-	UTIL_SetSize( pev, m_vecMins, m_vecMaxs );
-	UTIL_SetOrigin( pev, pev->origin );
-
-	m_pPhysBody = Phys_CreatePropBody( this );
-
-	SetThink( &CPropSandbox::Think );
-	pev->nextthink = gpGlobals->time + 0.5f;
-
-	if( !m_bCounted && m_iOwnerIndex > 0 && m_iOwnerIndex < SBOX_MAX_PLAYERS )
-	{
-		m_bCounted = true;
-		g_iPropCount[m_iOwnerIndex]++;
-	}
-}
-
-void CPropSandbox::Think( void )
-{
-	if( !m_bHeld && !m_bFrozen )
-	{
-		Vector vel = pev->velocity;
-		float speed = vel.Length( );
-
-		if( speed > 1000.0f )
-			pev->velocity = vel * ( 1000.0f / speed );
-
-		if( pev->avelocity.x >  360.0f ) pev->avelocity.x =  360.0f;
-		if( pev->avelocity.x < -360.0f ) pev->avelocity.x = -360.0f;
-		if( pev->avelocity.y >  360.0f ) pev->avelocity.y =  360.0f;
-		if( pev->avelocity.y < -360.0f ) pev->avelocity.y = -360.0f;
-		if( pev->avelocity.z >  360.0f ) pev->avelocity.z =  360.0f;
-		if( pev->avelocity.z < -360.0f ) pev->avelocity.z = -360.0f;
-	}
-
-	if( pev->origin.z < -4096.0f || pev->origin.z > 16384.0f ||
-	    fabs( pev->origin.x ) > 20000.0f || fabs( pev->origin.y ) > 20000.0f )
-	{
-		UTIL_Remove( this );
-		return;
-	}
-
-	pev->nextthink = gpGlobals->time + 0.5f;
-}
-
-void CPropSandbox::Killed( entvars_t *pevAttacker, int iGib )
-{
-	UTIL_Remove( this );
-}
-
-void CPropSandbox::UpdateOnRemove( void )
-{
-	if( m_bCounted )
-	{
-		m_bCounted = false;
-		if( m_iOwnerIndex > 0 && m_iOwnerIndex < SBOX_MAX_PLAYERS && g_iPropCount[m_iOwnerIndex] > 0 )
-			g_iPropCount[m_iOwnerIndex]--;
-	}
-
-	Phys_BreakConstraints( this );
-	Phys_DestroyPropBody( this );
-	m_iHolderIndex = 0;
-	m_bHeld = false;
-
-	CBaseEntity::UpdateOnRemove( );
-}
-
-int CPropSandbox::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
-{
-	if( flDamage <= 0.0f || !pev->takedamage )
-		return 0;
-
-	if( flDamage > 1000.0f )
-		flDamage = 1000.0f;
-
-	pev->health -= flDamage;
-	if( pev->health <= 0.0f )
-		Killed( pevAttacker, 0 );
-
-	return 1;
-}
-
-void CPropSandbox::OnPhysgunGrab( CBasePlayer *pPlayer )
-{
-	m_bFrozen = false;
-	m_bHeld = true;
-	m_iHolderIndex = pPlayer ? ENTINDEX( pPlayer->edict() ) : 0;
-	if( m_iHolderIndex < 0 || m_iHolderIndex >= SBOX_MAX_PLAYERS )
-		m_iHolderIndex = 0;
-	pev->movetype = MOVETYPE_FLY;
-	pev->gravity = 0.0f;
-	pev->avelocity = g_vecZero;
-	pev->flags &= ~FL_ONGROUND;
-
-	ALERT( at_console, "[physgun] grabbed %s (player %d)\n", STRING( pev->classname ), m_iHolderIndex );
-}
-
-void CPropSandbox::OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget, float flDeltaTime )
-{
-	Vector vecDelta = vecTarget - pev->origin;
-	float dist = vecDelta.Length( );
-
-	if( dist < 0.5f )
-	{
-		pev->velocity = g_vecZero;
-		return;
-	}
-
-	Vector vel = vecDelta * 12.0f;
-	float speed = vel.Length( );
-	if( speed > 2000.0f )
-		vel = vel * ( 2000.0f / speed );
-
-	pev->velocity = vel;
-	pev->flags &= ~FL_ONGROUND;
-}
-
-void CPropSandbox::OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta )
-{
-	pev->angles.x = UTIL_AngleMod( pev->angles.x + flPitchDelta );
-	pev->angles.y = UTIL_AngleMod( pev->angles.y + flYawDelta );
-}
-
-void CPropSandbox::OnPhysgunRelease( CBasePlayer *pPlayer )
-{
-	bool wasHeld = m_bHeld;
-	m_bHeld = false;
-	m_iHolderIndex = 0;
-	if( !m_bFrozen )
-	{
-		pev->movetype = MOVETYPE_TOSS;
-		pev->gravity = 1.0f;
-		float speed = pev->velocity.Length( );
-		if( speed > 1000.0f )
-			pev->velocity = pev->velocity * ( 1000.0f / speed );
-	}
-	if( wasHeld )
-		ALERT( at_console, "[physgun] released %s\n", STRING( pev->classname ));
-}
-
-void CPropSandbox::OnPhysgunFreeze( CBasePlayer *pPlayer )
-{
-	bool wasHeld = m_bHeld;
-	m_bHeld = false;
-	m_iHolderIndex = 0;
-	m_bFrozen = true;
-	pev->movetype = MOVETYPE_NONE;
-	pev->velocity = g_vecZero;
-	pev->avelocity = g_vecZero;
-	pev->gravity = 0.0f;
-	if( wasHeld )
-		ALERT( at_console, "[physgun] froze %s\n", STRING( pev->classname ));
-}
-
-bool SBox_IsPropSandbox( CBaseEntity *pEntity )
-{
-	return pEntity && FClassnameIs( pEntity->pev, "prop_sandbox" );
-}
-
-bool SBox_PropIsFrozen( CBaseEntity *pEntity )
-{
-	if( !SBox_IsPropSandbox( pEntity ))
-		return false;
-	return ((CPropSandbox *)pEntity)->m_bFrozen;
-}
-
-void SBox_PropOnPhysgunGrab( CBaseEntity *pEntity, CBasePlayer *pPlayer )
-{
-	if( SBox_IsPropSandbox( pEntity ))
-		((CPropSandbox *)pEntity)->OnPhysgunGrab( pPlayer );
-}
-
-void SBox_PropOnPhysgunMove( CBaseEntity *pEntity, CBasePlayer *pPlayer, const float *vecTarget, float flDeltaTime )
-{
-	if( SBox_IsPropSandbox( pEntity ) && vecTarget )
-		((CPropSandbox *)pEntity)->OnPhysgunMove( pPlayer, Vector( vecTarget[0], vecTarget[1], vecTarget[2] ), flDeltaTime );
-}
-
-void SBox_PropOnPhysgunRotate( CBaseEntity *pEntity, CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta )
-{
-	if( SBox_IsPropSandbox( pEntity ))
-		((CPropSandbox *)pEntity)->OnPhysgunRotate( pPlayer, flPitchDelta, flYawDelta );
-}
-
-void SBox_PropOnPhysgunRelease( CBaseEntity *pEntity, CBasePlayer *pPlayer )
-{
-	if( SBox_IsPropSandbox( pEntity ))
-		((CPropSandbox *)pEntity)->OnPhysgunRelease( pPlayer );
-}
-
-void SBox_PropOnPhysgunFreeze( CBaseEntity *pEntity, CBasePlayer *pPlayer )
-{
-	if( SBox_IsPropSandbox( pEntity ))
-		((CPropSandbox *)pEntity)->OnPhysgunFreeze( pPlayer );
-}
-
-// --- physics_world accessors (class is private to this translation unit) ---
-PhysBody *SBox_GetPropBody( CPropSandbox *pProp )
-{
-	return pProp ? pProp->m_pPhysBody : NULL;
-}
-
-void SBox_SetPropBody( CPropSandbox *pProp, PhysBody *pBody )
-{
-	if( pProp )
-		pProp->m_pPhysBody = pBody;
 }
 
 // ------------------------------------------------------------------ commands
@@ -771,7 +512,7 @@ static void SBox_SpawnProp( CBasePlayer *pPlayer, const char *model )
 		return;
 	}
 
-	if( g_iPropCount[playerIdx] >= (int)Q_max( 0.0f, sbox_maxprops.value ))
+	if( SBox_PropCount( playerIdx ) >= (int)Q_max( 0.0f, sbox_maxprops.value ))
 	{
 		SBox_Warn( pPlayer->edict(), UTIL_VarArgs( "Spawn limit reached (%d props)\n", (int)sbox_maxprops.value ));
 		return;
@@ -847,6 +588,7 @@ static void SBox_SpawnNPC( CBasePlayer *pPlayer, const char *cls )
 	}
 
 	angles = Vector( 0, pPlayer->pev->v_angle.y, 0 );
+	SBox_EnsureMonstersAllowed( );
 	pNPC = CBaseEntity::Create( classname, origin, angles, pPlayer->edict( ));
 	if( !pNPC )
 	{
@@ -906,7 +648,7 @@ static void SBox_Stress( CBasePlayer *pPlayer, int requested )
 		CPropSandbox *pProp;
 		float ang, rad;
 
-		if( g_iPropCount[playerIdx] >= maxProps )
+		if( SBox_PropCount( playerIdx ) >= maxProps )
 			break;
 		if( !SBox_EdictsAvailable( ))
 			break;
@@ -934,55 +676,57 @@ static void SBox_Stress( CBasePlayer *pPlayer, int requested )
 	SBox_Print( pPlayer->edict(), UTIL_VarArgs( "Stress: spawned %d props (max %d)\n", spawned, maxProps ));
 }
 
-static void SBox_Undo( CBasePlayer *pPlayer )
+static void SBox_UndoIndex( int playerIdx, edict_t *pNotify )
 {
 	CBaseEntity *pEntity;
-	int playerIdx;
 
-	if( !pPlayer )
-		return;
-
-	playerIdx = SBox_PlayerIndex( pPlayer );
-	if( playerIdx <= 0 )
+	if( playerIdx <= 0 || playerIdx >= SBOX_MAX_PLAYERS )
 		return;
 
 	pEntity = SBox_PopUndo( playerIdx );
 	if( !pEntity )
 	{
-		SBox_Print( pPlayer->edict(), "Undo: nothing to undo\n" );
+		if( pNotify )
+			SBox_Print( pNotify, "Undo: nothing to undo\n" );
 		return;
 	}
 
 	if( !pEntity->pev || !pEntity->edict( ) || SBox_IsProtectedEntity( pEntity->edict( )))
 	{
-		SBox_Print( pPlayer->edict(), "Undo: object is no longer valid\n" );
+		if( pNotify )
+			SBox_Print( pNotify, "Undo: object is no longer valid\n" );
 		return;
 	}
 
 	if( !SBox_IsPropSandbox( pEntity ) && !SBox_IsNPCClass( STRING( pEntity->pev->classname )))
 	{
-		SBox_Print( pPlayer->edict(), "Undo: refusing to remove non-sandbox entity\n" );
+		if( pNotify )
+			SBox_Print( pNotify, "Undo: refusing to remove non-sandbox entity\n" );
 		return;
 	}
 
 	UTIL_Remove( pEntity );
-	SBox_Print( pPlayer->edict(), "Undo: removed last spawned object\n" );
+	if( pNotify )
+		SBox_Print( pNotify, "Undo: removed last spawned object\n" );
 }
 
-static void SBox_Cleanup( CBasePlayer *pPlayer )
+static void SBox_Undo( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	SBox_UndoIndex( SBox_PlayerIndex( pPlayer ), pPlayer->edict( ));
+}
+
+static int SBox_CleanupIndex( int playerIdx, edict_t *pNotify )
 {
 	EHANDLE props[SBOX_UNDO_MAX];
 	int propCount = 0;
 	int removed = 0;
-	int playerIdx;
 	edict_t *pent = NULL;
 
-	if( !pPlayer )
-		return;
-
-	playerIdx = SBox_PlayerIndex( pPlayer );
-	if( playerIdx <= 0 )
-		return;
+	if( playerIdx <= 0 || playerIdx >= SBOX_MAX_PLAYERS )
+		return 0;
 
 	// collect this player's props first; Xash returns the world edict (not NULL) when done
 	while(( pent = FIND_ENTITY_BY_STRING( pent, "classname", "prop_sandbox" )) != NULL )
@@ -1018,7 +762,7 @@ static void SBox_Cleanup( CBasePlayer *pPlayer )
 			continue;
 		if( !SBox_IsNPCClass( STRING( ent->v.classname )))
 			continue;
-		if( ent->v.owner != pPlayer->edict() )
+		if( SBox_EdictIndex( ent->v.owner ) != playerIdx )
 			continue;
 
 		UTIL_Remove( CBaseEntity::Instance( ent ));
@@ -1043,53 +787,322 @@ static void SBox_Cleanup( CBasePlayer *pPlayer )
 	g_iUndoHead[playerIdx] = g_iUndoCount[playerIdx] = 0;
 	memset( g_Undo[playerIdx], 0, sizeof( g_Undo[playerIdx] ));
 
-	SBox_Print( pPlayer->edict(), UTIL_VarArgs( "Cleanup: removed %d objects\n", removed ));
+	if( pNotify )
+		SBox_Print( pNotify, UTIL_VarArgs( "Cleanup: removed %d objects\n", removed ));
+
+	return removed;
+}
+
+static void SBox_Cleanup( CBasePlayer *pPlayer )
+{
+	if( !pPlayer )
+		return;
+
+	SBox_CleanupIndex( SBox_PlayerIndex( pPlayer ), pPlayer->edict( ));
 }
 
 void SBox_OnClientDisconnect( edict_t *pEntity )
 {
 	int playerIdx = SBox_EdictIndex( pEntity );
-	edict_t *pent = NULL;
 
 	if( playerIdx <= 0 )
 		return;
 
 	g_iUndoHead[playerIdx] = g_iUndoCount[playerIdx] = 0;
 	memset( g_Undo[playerIdx], 0, sizeof( g_Undo[playerIdx] ));
-	g_iPropCount[playerIdx] = 0;
 	g_flLastAction[playerIdx] = -1000.0f;
 
-	// Detach ownership on remaining props so a future player in this slot starts at 0.
-	while(( pent = FIND_ENTITY_BY_STRING( pent, "classname", "prop_sandbox" )) != NULL )
+	// Release held props and detach ownership in one place (sandbox_prop.cpp).
+	SBox_PropOnPlayerDisconnect( playerIdx );
+	SBoxEvents_PlayerDisconnect( playerIdx );
+}
+
+
+// ------------------------------------------------------------------ diagnostics
+static int SBox_CountAllNPCs( void )
+{
+	int count = 0;
+
+	for( int i = 1; i < gpGlobals->maxEntities; i++ )
 	{
-		CPropSandbox *pProp;
-		if( FNullEnt( pent ) || pent == ENT( 0 ))
-			break;
-		if( SBox_IsProtectedEntity( pent ))
+		edict_t *pent = INDEXENT( i );
+		if( FNullEnt( pent ) || pent->free )
 			continue;
-		pProp = (CPropSandbox *)CBaseEntity::Instance( pent );
-		if( !pProp )
+		if( FBitSet( pent->v.flags, FL_KILLME ))
 			continue;
+		if( SBox_IsNPCClass( STRING( pent->v.classname )))
+			count++;
+	}
+	return count;
+}
 
-		// The player cannot keep holding a prop after leaving the server.
-		if( pProp->m_bHeld && pProp->m_iHolderIndex == playerIdx )
-			pProp->OnPhysgunRelease( NULL );
+static int SBox_FreeEdicts( void )
+{
+	int used = g_engfuncs.pfnNumberOfEntities();
+	int freeEdicts = gpGlobals->maxEntities - used;
+	return freeEdicts > 0 ? freeEdicts : 0;
+}
 
-		if( pProp->m_iOwnerIndex == playerIdx )
+static void SBox_PrintStats( const char *tag )
+{
+	int props = SBox_PropCountTotal( );
+	int npcs = SBox_CountAllNPCs( );
+	int bodies = Phys_GetBodyCount( );
+
+	SBox_ConsolePrint( "[sbox] %s props=%d npcs=%d free_edicts=%d physics_bodies=%d phys_ms=%.2f\n",
+		tag, props, npcs, SBox_FreeEdicts( ), bodies, Phys_GetLastStepMs( ));
+}
+
+static void SBox_ServerStatsCmd( void )
+{
+	SBox_PrintStats( "stats" );
+}
+
+static void SBox_SelfTestCmd( void );
+static void SBox_StressServer( int requestedProps, int requestedNPCs );
+static void SBox_RunTestMode( void );
+
+void SBox_UpdateClientStats( void )
+{
+	if( sbox_test_mode.value >= 0.5f )
+	{
+		SBox_RunTestMode( );
+		return;
+	}
+
+	static float nextUpdate = 0.0f;
+	int props, npcs, bodies;
+	bool anyClient = false;
+
+	if( !gmsgSboxStats )
+		return;
+	if( gpGlobals->time < nextUpdate )
+		return;
+	nextUpdate = gpGlobals->time + 0.5f;
+
+	for( int i = 1; i <= gpGlobals->maxClients; i++ )
+	{
+		edict_t *pent = INDEXENT( i );
+		if( !FNullEnt( pent ) && !pent->free )
 		{
-			pProp->m_iOwnerIndex = 0;
-			pProp->m_bCounted = false;
+			anyClient = true;
+			break;
 		}
 	}
+
+	if( !anyClient )
+		return;
+
+	props = SBox_PropCountTotal( );
+	npcs = SBox_CountAllNPCs( );
+	bodies = Phys_GetBodyCount( );
+
+	if( props > 65535 ) props = 65535;
+	if( npcs > 65535 ) npcs = 65535;
+	if( bodies > 65535 ) bodies = 65535;
+
+	MESSAGE_BEGIN( MSG_ALL, gmsgSboxStats, NULL );
+		WRITE_SHORT( props );
+		WRITE_SHORT( npcs );
+		WRITE_SHORT( bodies );
+		WRITE_COORD( Phys_GetLastStepMs( ));
+	MESSAGE_END( );
+}
+
+static void SBox_SelfCheck( bool condition, const char *what, int &checks, int &failures )
+{
+	checks++;
+	if( condition )
+		return;
+
+	failures++;
+	SBox_ConsolePrint( "[sbox] selftest check failed: %s\n", what );
+}
+
+static void SBox_SelfTestCmd( void )
+{
+	const int count = 8;
+	CPropSandbox *props[count];
+	int checks = 0;
+	int failures = 0;
+
+	for( int i = 0; i < count; i++ )
+		props[i] = NULL;
+
+	SBox_PrintStats( "selftest-before" );
+
+	if( g_iModelCount <= 0 )
+	{
+		SBox_ConsolePrint( "[sbox] selftest FAIL no precached prop models\n" );
+		return;
+	}
+
+	// Start from a clean test slot even if a previous run was interrupted.
+	SBox_CleanupIndex( SBOX_SELFTEST_OWNER, NULL );
+
+	CBaseEntity *pStart = UTIL_FindEntityByClassname( NULL, "info_player_start" );
+	Vector base = pStart ? pStart->pev->origin : Vector( 0, 0, 64 );
+	base.z += 48.0f;
+
+	for( int i = 0; i < count; i++ )
+	{
+		SBoxModel *entry = &g_Models[i % g_iModelCount];
+		Vector origin = base + Vector( (float)( i % 4 ) * 40.0f, (float)( i / 4 ) * 40.0f, 16.0f );
+
+		props[i] = CPropSandbox::CreateProp( entry, origin, Vector( 0, 0, 0 ), SBOX_SELFTEST_OWNER );
+		SBox_SelfCheck( props[i] != NULL, "spawn prop", checks, failures );
+		if( props[i] )
+			SBox_PushUndo( SBOX_SELFTEST_OWNER, props[i] );
+	}
+
+	SBox_SelfCheck( SBox_PropCount( SBOX_SELFTEST_OWNER ) == count, "prop counter after spawn", checks, failures );
+
+	CPropSandbox *pProp = props[0];
+	SBox_SelfCheck( pProp && !SBox_PropIsFrozen( pProp ), "new prop is not frozen", checks, failures );
+
+	if( pProp )
+	{
+		Vector startOrigin = pProp->pev->origin;
+		SBox_PropOnPhysgunGrab( pProp, NULL );
+		SBox_SelfCheck( pProp->m_bHeld, "physgun grabs prop", checks, failures );
+
+		float target[3] = { startOrigin.x + 48.0f, startOrigin.y, startOrigin.z };
+		SBox_PropOnPhysgunMove( pProp, NULL, target, 0.016f );
+		SBox_SelfCheck( pProp->pev->velocity.Length( ) > 0.1f, "physgun moves prop", checks, failures );
+
+		float oldYaw = pProp->pev->angles.y;
+		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 45.0f );
+		SBox_SelfCheck( fabs( pProp->pev->angles.y - oldYaw ) > 1.0f, "physgun rotates prop", checks, failures );
+
+		SBox_PropOnPhysgunFreeze( pProp, NULL );
+		SBox_SelfCheck( SBox_PropIsFrozen( pProp ), "physgun freezes prop", checks, failures );
+		SBox_SelfCheck( pProp->pev->movetype == MOVETYPE_NONE, "frozen prop is static", checks, failures );
+
+		SBox_PropOnPhysgunGrab( pProp, NULL );
+		SBox_SelfCheck( !SBox_PropIsFrozen( pProp ), "grab unfreezes prop", checks, failures );
+		SBox_PropOnPhysgunRelease( pProp, NULL );
+		SBox_SelfCheck( !pProp->m_bHeld, "physgun releases prop", checks, failures );
+	}
+
+	SBox_UndoIndex( SBOX_SELFTEST_OWNER, NULL );
+	SBox_SelfCheck( SBox_PropCount( SBOX_SELFTEST_OWNER ) == count - 1, "undo removes one prop", checks, failures );
+
+	SBox_CleanupIndex( SBOX_SELFTEST_OWNER, NULL );
+	SBox_SelfCheck( SBox_PropCount( SBOX_SELFTEST_OWNER ) == 0, "cleanup removes test props", checks, failures );
+
+	SBox_PrintStats( "selftest-after" );
+
+	if( failures == 0 )
+		SBox_ConsolePrint( "[sbox] selftest PASS checks=%d\n", checks );
+	else
+		SBox_ConsolePrint( "[sbox] selftest FAIL checks=%d failures=%d\n", checks, failures );
+}
+
+static void SBox_StressServer( int requestedProps, int requestedNPCs )
+{
+	if( g_iModelCount <= 0 )
+	{
+		SBox_ConsolePrint( "[sbox] stress FAIL no precached prop models\n" );
+		return;
+	}
+
+	if( requestedProps <= 0 ) requestedProps = 80;
+	if( requestedNPCs <= 0 ) requestedNPCs = 15;
+
+	int maxProps = (int)Q_max( 0.0f, sbox_maxprops.value );
+	if( requestedProps > maxProps ) requestedProps = maxProps;
+	if( requestedNPCs > 200 ) requestedNPCs = 200;
+
+	SBox_CleanupIndex( SBOX_SELFTEST_OWNER, NULL );
+
+	CBaseEntity *pStart = UTIL_FindEntityByClassname( NULL, "info_player_start" );
+	Vector base = pStart ? pStart->pev->origin : Vector( 0, 0, 64 );
+	base.z += 64.0f;
+
+	int spawnedProps = 0;
+	for( int i = 0; i < requestedProps; i++ )
+	{
+		SBoxModel *entry = &g_Models[( i * 13 ) % g_iModelCount];
+		Vector origin = base + Vector(
+			(float)( ( i % 10 ) - 5 ) * 32.0f,
+			(float)( ( i / 10 ) - 4 ) * 32.0f,
+			(float)( i % 2 ) * 24.0f );
+
+		CPropSandbox *pProp = CPropSandbox::CreateProp( entry, origin, Vector( 0, 0, 0 ), SBOX_SELFTEST_OWNER );
+		if( pProp )
+		{
+			SBox_PushUndo( SBOX_SELFTEST_OWNER, pProp );
+			spawnedProps++;
+		}
+	}
+
+	int spawnedNPCs = 0;
+	SBox_EnsureMonstersAllowed( );
+	for( int i = 0; i < requestedNPCs; i++ )
+	{
+		Vector origin = base + Vector(
+			112.0f + (float)( i % 5 ) * 48.0f,
+			(float)( i / 5 ) * 48.0f,
+			8.0f );
+
+		CBaseEntity *pNPC = CBaseEntity::Create( g_NPCs[i % SBOX_NPC_COUNT].classname, origin, Vector( 0, 0, 0 ), NULL );
+		if( pNPC )
+			spawnedNPCs++;
+	}
+
+	SBox_ConsolePrint( "[sbox] stress props=%d/%d npcs=%d/%d\n",
+		spawnedProps, requestedProps, spawnedNPCs, requestedNPCs );
+	SBox_PrintStats( "stress" );
+}
+
+static void SBox_RunTestMode( void )
+{
+	static bool alreadyRan = false;
+
+	if( alreadyRan || gpGlobals->time <= 0.0f )
+		return;
+
+	alreadyRan = true;
+
+	SBox_ConsolePrint( "[sbox] test mode start (selftest + stress)\n" );
+	SBox_SelfTestCmd( );
+	SBox_StressServer( (int)Q_max( 0.0f, sbox_maxprops.value ), (int)Q_max( 0.0f, sbox_maxnpcs.value ));
+	SBox_PrintStats( "test-final" );
+	SBox_ConsolePrint( "[sbox] test mode done\n" );
+
+	SERVER_COMMAND( "quit\n" );
+}
+
+static void SBox_ServerStressCmd( void )
+{
+	int props = ( CMD_ARGC( ) > 1 ) ? atoi( CMD_ARGV( 1 )) : 80;
+	int npcs = ( CMD_ARGC( ) > 2 ) ? atoi( CMD_ARGV( 2 )) : 15;
+	SBox_StressServer( props, npcs );
 }
 
 // ------------------------------------------------------------------ entry points
 void SBox_RegisterCVars( void )
 {
+	CVAR_REGISTER( &sbox_debug );
+	CVAR_REGISTER( &sbox_test_mode );
 	CVAR_REGISTER( &sbox_maxprops );
 	CVAR_REGISTER( &sbox_maxnpcs );
 	CVAR_REGISTER( &sbox_spawndelay );
 	CVAR_REGISTER( &sbox_precache_limit );
+
+	// Headless CI hook: run selftest + stress once after map load.
+	if( getenv( "SBOX_TEST_MODE" ))
+		sbox_test_mode.value = 1.0f;
+}
+
+void SBox_RegisterServerCommands( void )
+{
+	if( !g_engfuncs.pfnAddServerCommand )
+		return;
+
+	g_engfuncs.pfnAddServerCommand( "sbox_stats", SBox_ServerStatsCmd );
+	g_engfuncs.pfnAddServerCommand( "sbox_selftest", SBox_SelfTestCmd );
+	g_engfuncs.pfnAddServerCommand( "sbox_stress", SBox_ServerStressCmd );
 }
 
 bool SBox_HandleClientCommand( edict_t *pEntity, const char *pcmd )
@@ -1128,6 +1141,13 @@ bool SBox_HandleClientCommand( edict_t *pEntity, const char *pcmd )
 	}
 	if( !stricmp( pcmd, "gmod_stress" ))
 	{
+		// Dev-only: never expose the stress spawner in normal play.
+		if( sbox_debug.value < 1.0f )
+		{
+			SBox_Warn( pEntity, "gmod_stress: dev command (set sbox_debug 1)\n" );
+			return true;
+		}
+
 		int count = ( CMD_ARGC( ) > 1 ) ? atoi( CMD_ARGV( 1 )) : 50;
 		SBox_Stress( pPlayer, count );
 		return true;

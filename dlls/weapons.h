@@ -17,6 +17,7 @@
 #define WEAPONS_H
 
 #include "effects.h"
+#include "physgun_controller.h"
 
 class CBasePlayer;
 extern int gmsgWeapPickup;
@@ -1031,18 +1032,11 @@ public:
 	}
 
 private:
+	friend class CPhysgunController;
 #if !CLIENT_DLL
-	void ReleaseGrabbed( bool freeze );
 	void SendBeamState( int active, int targetEnt, const Vector &endPos, bool force );
 #endif
-	EHANDLE	m_hGrabbed;
-	Vector	m_vecGrabOffset;
-	Vector	m_vecLockAngles;
-	float	m_flHoldDistance;
-	float	m_flLastUpdate;
-	float	m_flNextBeamMsg;
-	bool	m_bBeamActive;
-	bool	m_bUsingRotate;
-	bool	m_bWaitRelease;
+	CPhysgunController	m_Controller;
+	float			m_flNextBeamMsg;
 };
 #endif // WEAPONS_H
