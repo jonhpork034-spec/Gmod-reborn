@@ -1,8 +1,8 @@
 // Sandbox prop entity implementation.
 //
-// The entity keeps GoldSrc movement as the current simulation backend, but
-// exposes the same events/body hooks that a Jolt-backed implementation will
-// use later.
+// GoldSrc keeps entity ownership and traces. When physics is enabled Jolt
+// drives the transform through the Phys_* API; otherwise the same hooks fall
+// back to GoldSrc movement.
 
 #include "extdll.h"
 #include "util.h"
@@ -77,7 +77,9 @@ void CPropSandbox::Spawn( void )
 
 	if( Phys_IsEnabled( ))
 	{
-		pev->movetype = MOVETYPE_NOCLIP;
+		// Jolt owns the transform. MOVETYPE_NONE keeps the engine from
+		// integrating pev->velocity a second time on top of the body.
+		pev->movetype = MOVETYPE_NONE;
 		pev->gravity = 0.0f;
 		pev->velocity = g_vecZero;
 		pev->avelocity = g_vecZero;
@@ -154,16 +156,53 @@ void CPropSandbox::UpdateOnRemove( void )
 	CBaseEntity::UpdateOnRemove( );
 }
 
+void CPropSandbox::TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir,
+	TraceResult *ptr, int bitsDamageType )
+{
+	if( Phys_IsEnabled( ) && ptr && flDamage > 0.0f )
+	{
+		Vector dir = vecDir;
+		float length = dir.Length( );
+
+		if( length > 0.001f )
+		{
+			dir = dir / length;
+
+			float speed = flDamage * 2.0f;
+			if( speed > 400.0f )
+				speed = 400.0f;
+
+			Phys_ApplyImpulse( this, dir * speed, ptr->vecEndPos );
+		}
+	}
+
+	CBaseAnimating::TraceAttack( pevAttacker, flDamage, vecDir, ptr, bitsDamageType );
+}
+
 int CPropSandbox::TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType )
 {
-	(void)pevInflictor;
-	(void)bitsDamageType;
-
 	if( flDamage <= 0.0f || !pev->takedamage )
 		return 0;
 
 	if( flDamage > 1000.0f )
 		flDamage = 1000.0f;
+
+	if( Phys_IsEnabled( ) && ( bitsDamageType & DMG_BLAST ) && pevInflictor )
+	{
+		Vector dir = pev->origin - pevInflictor->origin;
+		float length = dir.Length( );
+
+		if( length > 1.0f )
+			dir = dir / length;
+		else
+			dir = Vector( 0, 0, 1 );
+
+		float speed = flDamage * 3.0f;
+		if( speed > 600.0f )
+			speed = 600.0f;
+
+		Phys_ApplyImpulse( this, dir * speed, g_vecZero );
+	}
 
 	pev->health -= flDamage;
 	if( pev->health <= 0.0f )
@@ -181,7 +220,7 @@ void CPropSandbox::OnPhysgunGrab( CBasePlayer *pPlayer )
 	m_iHolderIndex = pPlayer ? ENTINDEX( pPlayer->edict( )) : 0;
 	if( m_iHolderIndex < 0 || m_iHolderIndex >= SBOX_MAX_PLAYERS )
 		m_iHolderIndex = 0;
-	pev->movetype = Phys_IsEnabled( ) ? MOVETYPE_NOCLIP : MOVETYPE_FLY;
+	pev->movetype = Phys_IsEnabled( ) ? MOVETYPE_NONE : MOVETYPE_FLY;
 	pev->gravity = 0.0f;
 	pev->avelocity = g_vecZero;
 	pev->flags &= ~FL_ONGROUND;
@@ -218,10 +257,37 @@ void CPropSandbox::OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget,
 
 void CPropSandbox::OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta )
 {
-	(void)pPlayer;
+	if( Phys_IsEnabled( ))
+	{
+		const float d2r = 3.14159265f / 180.0f;
 
-	if( Phys_RotateProp( this, flPitchDelta, flYawDelta ))
+		// Zero deltas mean the player stopped rotating: clear the target so
+		// the prop does not keep chasing an old orientation.
+		if( fabsf( flPitchDelta ) < 0.001f && fabsf( flYawDelta ) < 0.001f )
+		{
+			Phys_RotateProp( this, 0.0f, 0.0f );
+			return;
+		}
+
+		// Yaw follows the world Z axis; pitch follows the player's right
+		// axis so the prop tilts in the same direction as the view.
+		if( fabsf( flYawDelta ) >= 0.001f )
+			Phys_RotatePropAxis( this, Vector( 0, 0, 1 ), flYawDelta * d2r );
+
+		if( fabsf( flPitchDelta ) >= 0.001f )
+		{
+			Vector vecRight( 0, -1, 0 );
+
+			if( pPlayer )
+			{
+				UTIL_MakeVectors( pPlayer->pev->v_angle );
+				vecRight = gpGlobals->v_right;
+			}
+
+			Phys_RotatePropAxis( this, vecRight, -flPitchDelta * d2r );
+		}
 		return;
+	}
 
 	pev->angles.x = UTIL_AngleMod( pev->angles.x + flPitchDelta );
 	pev->angles.y = UTIL_AngleMod( pev->angles.y + flYawDelta );
@@ -237,7 +303,7 @@ void CPropSandbox::OnPhysgunRelease( CBasePlayer *pPlayer )
 	if( Phys_IsEnabled( ))
 	{
 		Phys_SetPropHeld( this, false );
-		pev->movetype = MOVETYPE_NOCLIP;
+		pev->movetype = MOVETYPE_NONE;
 		pev->gravity = 0.0f;
 	}
 	else if( !m_bFrozen )
@@ -260,7 +326,7 @@ void CPropSandbox::OnPhysgunFreeze( CBasePlayer *pPlayer )
 	m_bHeld = false;
 	m_iHolderIndex = 0;
 	m_bFrozen = true;
-	pev->movetype = Phys_IsEnabled( ) ? MOVETYPE_NOCLIP : MOVETYPE_NONE;
+	pev->movetype = MOVETYPE_NONE;
 	pev->velocity = g_vecZero;
 	pev->avelocity = g_vecZero;
 	pev->gravity = 0.0f;

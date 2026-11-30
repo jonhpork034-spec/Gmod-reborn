@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,28 @@ MAX_PRECACHE = 120
 
 def info(msg: str) -> None:
     print(f"  {msg}")
+
+
+def bsp_model_min_z(path: Path) -> float | None:
+    """Return model 0's minimum Z from a BSP30 file, if it can be read.
+
+    The fall-through check must be relative to the map: crossfire legitimately
+    sits thousands of units below test.bsp, so a fixed threshold is wrong.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+
+    if len(data) < 124 or struct.unpack_from("<i", data, 0)[0] != 30:
+        return None
+
+    offset, length = struct.unpack_from("<2i", data, 4 + 14 * 8)
+    if offset < 0 or length < 64 or offset + length > len(data):
+        return None
+
+    min_z = struct.unpack_from("<f", data, offset + 8)[0]
+    return min_z if min_z == min_z else None  # reject NaN
 
 
 def fail(msg: str) -> None:
@@ -204,8 +227,17 @@ def main() -> int:
             errors.append("no free edicts left")
         if float(phys_ms) <= 0.0:
             errors.append("physics step time is zero")
-        if float(min_z) < -500.0:
-            errors.append(f"props fell through map: min_z={min_z}")
+
+        min_z_limit = -500.0
+        bsp_min_z = bsp_model_min_z(game_dir / "maps" / f"{args.map}.bsp")
+        if bsp_min_z is not None:
+            min_z_limit = bsp_min_z - 64.0
+            info(f"map min z: {bsp_min_z:.0f} (fall threshold {min_z_limit:.0f})")
+
+        if float(min_z) < min_z_limit:
+            errors.append(
+                f"props fell through map: min_z={min_z} (limit {min_z_limit:.0f})"
+            )
 
     if args.keep_log:
         info(f"log: {log_path}")

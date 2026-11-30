@@ -17,6 +17,7 @@
 #include "sandbox_system.h"
 #include "sandbox_prop.h"
 #include "sandbox_events.h"
+#include "sandbox_model.h"
 #include "physics_world.h"
 #include <math.h>
 #include <stdarg.h>
@@ -329,49 +330,36 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 }
 
 // ------------------------------------------------------------------ precache
-static void SBox_ReadModelBounds( SBoxModel *entry )
+static void SBox_EnsureMinimumBounds( float &mn, float &mx )
 {
-	int len = 0;
-	byte *data = (byte *)g_engfuncs.pfnLoadFileForMe( entry->name, &len );
-
-	entry->mins = Vector( -16, -16, 0 );
-	entry->maxs = Vector( 16, 16, 32 );
-
-	if( !data )
+	// Engine traces and Jolt boxes need a non-empty volume. Keep thin models
+	// (signs, decals, flat gibs) one unit thick around their real centre.
+	if( mx - mn >= 1.0f )
 		return;
 
-	if( len >= 136 && memcmp( data, "IDST", 4 ) == 0 )
+	float center = ( mn + mx ) * 0.5f;
+	mn = center - 0.5f;
+	mx = center + 0.5f;
+}
+
+static void SBox_ReadModelBounds( SBoxModel *entry )
+{
+	const SBoxModelGeometry *geometry = SBox_GetModelGeometry( entry->name );
+
+	if( !geometry || !geometry->valid )
 	{
-		int version;
-		float mn[3], mx[3];
-
-		memcpy( &version, data + 4, sizeof( version ));
-		if( version == 10 )
-		{
-			memcpy( mn, data + 88, sizeof( mn ));
-			memcpy( mx, data + 100, sizeof( mx ));
-
-			// some compilers leave min/max zero; fall back to bbmin/bbmax
-			if( !( mn[0] < mx[0] && mn[1] < mx[1] && mn[2] < mx[2] ))
-			{
-				memcpy( mn, data + 112, sizeof( mn ));
-				memcpy( mx, data + 124, sizeof( mx ));
-			}
-
-			if( mn[0] < mx[0] && mn[1] < mx[1] && mn[2] < mx[2] )
-			{
-				for( int i = 0; i < 3; i++ )
-				{
-					if( mn[i] < -64.0f ) mn[i] = -64.0f;
-					if( mx[i] >  64.0f ) mx[i] =  64.0f;
-				}
-				entry->mins = Vector( mn[0], mn[1], mn[2] );
-				entry->maxs = Vector( mx[0], mx[1], mx[2] );
-			}
-		}
+		entry->mins = Vector( -16, -16, 0 );
+		entry->maxs = Vector( 16, 16, 32 );
+		return;
 	}
 
-	g_engfuncs.pfnFreeFile( data );
+	// Real rest-pose vertex bounds, not the tiny movement hull and not the
+	// old ±64 clamp that cut lockers, shelves and tanks in half.
+	entry->mins = geometry->mins;
+	entry->maxs = geometry->maxs;
+	SBox_EnsureMinimumBounds( entry->mins.x, entry->maxs.x );
+	SBox_EnsureMinimumBounds( entry->mins.y, entry->maxs.y );
+	SBox_EnsureMinimumBounds( entry->mins.z, entry->maxs.z );
 }
 
 static void SBox_PrecacheList( void )
@@ -465,6 +453,7 @@ static void SBox_PrecacheList( void )
 
 void SBox_WorldPrecache( void )
 {
+	SBox_ClearModelGeometryCache( );
 	SBox_PropResetCounts( );
 	memset( g_iUndoHead, 0, sizeof( g_iUndoHead ));
 	memset( g_iUndoCount, 0, sizeof( g_iUndoCount ));
@@ -535,6 +524,12 @@ static void SBox_SpawnProp( CBasePlayer *pPlayer, const char *model )
 	}
 
 	angles = Vector( 0, pPlayer->pev->v_angle.y, 0 );
+
+	// The trace returns a point on the surface; put the model's lowest vertex
+	// on it instead of burying half the bbox in the floor.
+	if( entry->mins.z < 0.0f )
+		origin.z -= entry->mins.z;
+
 	pProp = CPropSandbox::CreateProp( entry, origin, angles, playerIdx );
 	if( !pProp )
 	{
@@ -1022,6 +1017,20 @@ static void SBox_SelfTestCmd( void )
 		SBox_ConsolePrint( "[sbox] selftest FAIL checks=%d failures=%d\n", checks, failures );
 }
 
+static float SBox_TraceFloorZ( const Vector &origin )
+{
+	TraceResult tr;
+	Vector start = origin + Vector( 0, 0, 32 );
+	Vector end = origin - Vector( 0, 0, 4096 );
+
+	UTIL_TraceLine( start, end, ignore_monsters, NULL, &tr );
+
+	if( tr.flFraction < 1.0f && !tr.fAllSolid && !tr.fStartSolid )
+		return tr.vecEndPos.z;
+
+	return origin.z;
+}
+
 static void SBox_StressServer( int requestedProps, int requestedNPCs )
 {
 	if( g_iModelCount <= 0 )
@@ -1047,10 +1056,22 @@ static void SBox_StressServer( int requestedProps, int requestedNPCs )
 	for( int i = 0; i < requestedProps; i++ )
 	{
 		SBoxModel *entry = &g_Models[( i * 13 ) % g_iModelCount];
-		Vector origin = base + Vector(
-			(float)( ( i % 9 ) - 4 ) * 15.0f,
-			(float)( ( i / 9 ) - 4 ) * 15.0f,
-			(float)( i % 3 ) * 16.0f );
+		// 20 columns x 4 rows keeps all 80 props inside the narrow test
+		// corridor with a generous gap between neighbours.
+		int column = i % 20;
+		int row = i / 20;
+		Vector spot = base + Vector(
+			32.0f + (float)column * 60.0f,
+			(float)( row * 2 - 3 ) * 20.0f,
+			0.0f );
+		Vector origin = spot;
+
+		// Rest each prop's bbox on the floor at its grid cell. Starting with
+		// geometry inside the one-sided BSP mesh makes Jolt resolve the
+		// overlap downward, straight through the map.
+		origin.z = SBox_TraceFloorZ( spot ) + 16.0f;
+		if( entry->mins.z < 0.0f )
+			origin.z -= entry->mins.z;
 
 		CPropSandbox *pProp = CPropSandbox::CreateProp( entry, origin, Vector( 0, 0, 0 ), SBOX_SELFTEST_OWNER );
 		if( pProp )

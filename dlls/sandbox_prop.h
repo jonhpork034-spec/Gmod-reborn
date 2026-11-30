@@ -28,6 +28,7 @@ public:
 	void Think( void );
 	void Killed( entvars_t *pevAttacker, int iGib );
 	void UpdateOnRemove( void );
+	void TraceAttack( entvars_t *pevAttacker, float flDamage, Vector vecDir, TraceResult *ptr, int bitsDamageType );
 	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
 
 	// Physgun hooks (Stage 2: replace internals with Jolt Physics).

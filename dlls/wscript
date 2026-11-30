@@ -26,6 +26,7 @@ def build(bld):
 		'sandbox_system.cpp',
 		'sandbox_prop.cpp',
 		'sandbox_events.cpp',
+		'sandbox_model.cpp',
 		'physgun_controller.cpp',
 		'weapon_physgun.cpp',
 		'physics_world.cpp',

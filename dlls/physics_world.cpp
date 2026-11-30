@@ -14,7 +14,7 @@
 #include "physics_world.h"
 #include "sandbox_prop.h"
 #include "sandbox_events.h"
-#include "xash_model.h"
+#include "sandbox_model.h"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
@@ -25,35 +25,58 @@
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/Body.h>
+#include <Jolt/Physics/Body/MotionProperties.h>
+#include <Jolt/Physics/Body/MotionQuality.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Constraints/Constraint.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Geometry/AABox.h>
 
 #include <math.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <chrono>
+#include <vector>
 
 #define PHYS_MAX_BODIES		2048
+#define PHYS_JOLT_MAX_BODIES	8192
 #define PHYS_FIXED_DT		( 1.0f / 60.0f )
 #define PHYS_MAX_SUBSTEPS	4
 #define PHYS_MAX_BRUSH_BODIES	128
+#define PHYS_MAX_CONSTRAINTS	256
+#define PHYS_MAX_EDICTS		2048
+#define PHYS_MAX_PROP_SHAPES	192
+
+#define PHYS_POSITION_GAIN	20.0f
+#define PHYS_MAX_LINEAR_SPEED	12.0f
+#define PHYS_ROTATION_GAIN	20.0f
+#define PHYS_MAX_ANGULAR_SPEED	12.0f
+#define PHYS_IMPULSE_MAX_SPEED	20.0f
 
 namespace SBoxLayers
 {
 	static constexpr JPH::ObjectLayer NON_MOVING = 0;
 	static constexpr JPH::ObjectLayer MOVING = 1;
-	static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
+	static constexpr JPH::ObjectLayer CHARACTER = 2;
+	static constexpr JPH::ObjectLayer NUM_LAYERS = 3;
 }
 
 namespace SBoxBroadPhase
 {
 	static constexpr JPH::BroadPhaseLayer NON_MOVING( 0 );
 	static constexpr JPH::BroadPhaseLayer MOVING( 1 );
-	static constexpr JPH::uint NUM_LAYERS = 2;
+	static constexpr JPH::BroadPhaseLayer CHARACTER( 2 );
+	static constexpr JPH::uint NUM_LAYERS = 3;
 }
 
 class SBoxBroadPhaseLayerInterface final : public JPH::BroadPhaseLayerInterface
@@ -66,12 +89,21 @@ public:
 
 	JPH::BroadPhaseLayer GetBroadPhaseLayer( JPH::ObjectLayer inLayer ) const override
 	{
-		return inLayer == SBoxLayers::MOVING ? SBoxBroadPhase::MOVING : SBoxBroadPhase::NON_MOVING;
+		switch( inLayer )
+		{
+		case SBoxLayers::MOVING:	return SBoxBroadPhase::MOVING;
+		case SBoxLayers::CHARACTER:	return SBoxBroadPhase::CHARACTER;
+		default:			return SBoxBroadPhase::NON_MOVING;
+		}
 	}
 
 	const char *GetBroadPhaseLayerName( JPH::BroadPhaseLayer inLayer ) const override
 	{
-		return inLayer == SBoxBroadPhase::MOVING ? "MOVING" : "NON_MOVING";
+		if( inLayer == SBoxBroadPhase::MOVING )
+			return "MOVING";
+		if( inLayer == SBoxBroadPhase::CHARACTER )
+			return "CHARACTER";
+		return "NON_MOVING";
 	}
 };
 
@@ -80,7 +112,11 @@ class SBoxObjectVsBroadPhaseLayerFilter final : public JPH::ObjectVsBroadPhaseLa
 public:
 	bool ShouldCollide( JPH::ObjectLayer inLayer, JPH::BroadPhaseLayer inBroadPhaseLayer ) const override
 	{
-		return inLayer == SBoxLayers::MOVING || inBroadPhaseLayer == SBoxBroadPhase::MOVING;
+		if( inLayer == SBoxLayers::MOVING )
+			return true;
+		if( inLayer == SBoxLayers::CHARACTER )
+			return inBroadPhaseLayer == SBoxBroadPhase::MOVING;
+		return inBroadPhaseLayer == SBoxBroadPhase::MOVING;
 	}
 };
 
@@ -89,6 +125,8 @@ class SBoxObjectLayerPairFilter final : public JPH::ObjectLayerPairFilter
 public:
 	bool ShouldCollide( JPH::ObjectLayer inLayer1, JPH::ObjectLayer inLayer2 ) const override
 	{
+		// Moving props collide with the world, other props and characters.
+		// Characters only push props, never each other or the static world.
 		return inLayer1 == SBoxLayers::MOVING || inLayer2 == SBoxLayers::MOVING;
 	}
 };
@@ -97,9 +135,49 @@ struct JoltBodyState
 {
 	JPH::BodyID	id;
 	CPropSandbox	*prop;
-	Vector		centerOffset; // local bbox center, meters
+	JPH::RVec3	moveTarget;
+	JPH::Quat	rotationTarget;
+	JPH::RVec3	spawnPosition;
+	int		recoveries;
 	bool		valid;
 	bool		frozen;
+	bool		held;
+	bool		hasMoveTarget;
+	bool		hasRotationTarget;
+};
+
+struct BrushBodyState
+{
+	JPH::BodyID	id;
+	int		edictIndex;
+	bool		moving;
+	bool		used;
+};
+
+struct CharacterBodyState
+{
+	JPH::BodyID	id;
+	float		half[3];
+	bool		used;
+	bool		seen;
+};
+
+struct PhysConstraintState
+{
+	JPH::Ref<JPH::Constraint>	constraint;
+	JPH::BodyID		bodyA;
+	JPH::BodyID		bodyB;
+	CPropSandbox		*propA;
+	CPropSandbox		*propB;
+	int			id;
+	bool			used;
+};
+
+struct PropShapeCacheEntry
+{
+	char			name[64];
+	JPH::ShapeRefC		shape;
+	bool			used;
 };
 
 cvar_t sbox_physics = { "sbox_physics", "1", FCVAR_ARCHIVE };
@@ -123,10 +201,25 @@ static SBoxBroadPhaseLayerInterface	s_BPLayer;
 static SBoxObjectVsBroadPhaseLayerFilter s_ObjectVsBP;
 static SBoxObjectLayerPairFilter	s_ObjectPair;
 static JPH::BodyID			s_WorldBody;
-static JPH::BodyID			s_FloorBody;
-static JPH::BodyID			s_BrushBodies[PHYS_MAX_BRUSH_BODIES];
-static int				s_iBrushBodyCount = 0;
-static bool				s_bBrushScanned = false;
+static JPH::BodyID			s_FallbackFloorBody;
+static float				s_flWorldMinZ = 0.0f;
+static bool				s_bWorldBoundsValid = false;
+
+static BrushBodyState		s_BrushBodies[PHYS_MAX_BRUSH_BODIES];
+static int			s_iBrushBodyCount = 0;
+static bool			s_bBrushScanned = false;
+
+static CharacterBodyState	s_CharacterBodies[PHYS_MAX_EDICTS];
+
+static PhysConstraintState	s_Constraints[PHYS_MAX_CONSTRAINTS];
+static int			s_iNextConstraintId = 1;
+
+static PropShapeCacheEntry	s_PropShapes[PHYS_MAX_PROP_SHAPES];
+static int			s_iPropShapeCount = 0;
+
+static byte			*s_pBspData = NULL;
+static int			s_iBspLen = 0;
+static char			s_BspPath[128];
 
 static void Phys_Print( const char *fmt, ... )
 {
@@ -153,40 +246,90 @@ static JPH::Vec3 ToJolt( const Vector &v )
 	return JPH::Vec3( v.x * SBOX_UNITS_TO_METERS, v.y * SBOX_UNITS_TO_METERS, v.z * SBOX_UNITS_TO_METERS );
 }
 
-static Vector ToGold( JPH::Vec3Arg v )
+static JPH::RVec3 ToJoltR( const Vector &v )
 {
-	return Vector( v.GetX( ) * SBOX_METERS_TO_UNITS, v.GetY( ) * SBOX_METERS_TO_UNITS, v.GetZ( ) * SBOX_METERS_TO_UNITS );
+	return JPH::RVec3( v.x * SBOX_UNITS_TO_METERS, v.y * SBOX_UNITS_TO_METERS, v.z * SBOX_UNITS_TO_METERS );
 }
 
+static JPH::Vec3 ToJoltDirection( const Vector &v )
+{
+	return JPH::Vec3( v.x, v.y, v.z );
+}
+
+static JPH::Vec3 ToVec3( JPH::RVec3Arg v )
+{
+	return JPH::Vec3( (float)v.GetX( ), (float)v.GetY( ), (float)v.GetZ( ));
+}
+
+static Vector ToGold( JPH::Vec3Arg v )
+{
+	return Vector( v.GetX( ) * SBOX_METERS_TO_UNITS, v.GetY( ) * SBOX_METERS_TO_UNITS,
+		v.GetZ( ) * SBOX_METERS_TO_UNITS );
+}
+
+static Vector ToGoldR( JPH::RVec3Arg v )
+{
+	return Vector( (float)v.GetX( ) * SBOX_METERS_TO_UNITS, (float)v.GetY( ) * SBOX_METERS_TO_UNITS,
+		(float)v.GetZ( ) * SBOX_METERS_TO_UNITS );
+}
+
+// GoldSrc: yaw around Z, positive pitch looks down, roll around X. Jolt's
+// rotation is Rz(yaw) * Ry(-pitch) * Rx(roll); keeping both directions in
+// sync is what makes pev->angles survive a round trip through the body.
 static JPH::Quat GoldAnglesToQuat( const Vector &angles )
 {
 	const float d2r = 3.14159265f / 180.0f;
 	JPH::Quat qy = JPH::Quat::sRotation( JPH::Vec3( 0, 0, 1 ), angles.y * d2r );
-	JPH::Quat qp = JPH::Quat::sRotation( JPH::Vec3( 0, 1, 0 ), angles.x * d2r );
+	JPH::Quat qp = JPH::Quat::sRotation( JPH::Vec3( 0, 1, 0 ), -angles.x * d2r );
 	JPH::Quat qr = JPH::Quat::sRotation( JPH::Vec3( 1, 0, 0 ), angles.z * d2r );
-	return qy * qp * qr;
+	return ( qy * qp * qr ).Normalized( );
 }
 
-static Vector QuatToGoldAngles( const JPH::Quat &q )
+static Vector QuatToGoldAngles( const JPH::Quat &in )
 {
 	const float r2d = 180.0f / 3.14159265f;
+	JPH::Quat q = in.Normalized( );
 	float x = q.GetX( ), y = q.GetY( ), z = q.GetZ( ), w = q.GetW( );
 
 	float r00 = 1.0f - 2.0f * ( y * y + z * z );
+	float r01 = 2.0f * ( x * y - z * w );
 	float r10 = 2.0f * ( x * y + z * w );
+	float r11 = 1.0f - 2.0f * ( x * x + z * z );
 	float r20 = 2.0f * ( x * z - y * w );
 	float r21 = 2.0f * ( y * z + x * w );
 	float r22 = 1.0f - 2.0f * ( x * x + y * y );
 
-	float sp = -r20;
+	float sp = r20;
 	if( sp > 1.0f ) sp = 1.0f;
 	if( sp < -1.0f ) sp = -1.0f;
 
-	float pitch = asinf( sp );
-	float yaw = atan2f( r10, r00 );
-	float roll = atan2f( r21, r22 );
+	float pitch, yaw, roll;
+
+	if( fabsf( sp ) > 0.99999f )
+	{
+		pitch = ( sp > 0.0f ) ? 90.0f : -90.0f;
+		yaw = atan2f( -r01, r11 );
+		roll = 0.0f;
+	}
+	else
+	{
+		pitch = asinf( sp );
+		yaw = atan2f( r10, r00 );
+		roll = atan2f( r21, r22 );
+	}
 
 	return Vector( pitch * r2d, yaw * r2d, roll * r2d );
+}
+
+static void DestroyBodyID( JPH::BodyID &id )
+{
+	if( s_pPhysics && !id.IsInvalid( ))
+	{
+		JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+		bi.RemoveBody( id );
+		bi.DestroyBody( id );
+	}
+	id = JPH::BodyID( );
 }
 
 static void DestroyJoltBody( JoltBodyState *state )
@@ -194,16 +337,32 @@ static void DestroyJoltBody( JoltBodyState *state )
 	if( !state || !state->valid )
 		return;
 
-	if( s_pPhysics )
+	if( s_pPhysics && !state->id.IsInvalid( ))
 	{
 		JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
 		bi.RemoveBody( state->id );
 		bi.DestroyBody( state->id );
 	}
 
+	state->id = JPH::BodyID( );
 	state->valid = false;
 	state->frozen = false;
+	state->held = false;
+	state->hasMoveTarget = false;
+	state->hasRotationTarget = false;
 	state->prop = NULL;
+}
+
+static void ClearPropShapeCache( void )
+{
+	for( int i = 0; i < s_iPropShapeCount; i++ )
+	{
+		s_PropShapes[i].shape = JPH::ShapeRefC( );
+		s_PropShapes[i].used = false;
+		s_PropShapes[i].name[0] = 0;
+	}
+
+	s_iPropShapeCount = 0;
 }
 
 static bool InitJolt( void )
@@ -219,19 +378,22 @@ static bool InitJolt( void )
 		s_bJoltTypes = true;
 	}
 
-	s_pTemp = new JPH::TempAllocatorImpl( 16 * 1024 * 1024 );
+	s_pTemp = new JPH::TempAllocatorImpl( 32 * 1024 * 1024 );
 	s_pJobs = new JPH::JobSystemThreadPool( JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, 2 );
 	s_pPhysics = new JPH::PhysicsSystem( );
-	s_pPhysics->Init( PHYS_MAX_BODIES, 0, 4096, 4096,
+	s_pPhysics->Init( PHYS_JOLT_MAX_BODIES, 0, 4096, 4096,
 		s_BPLayer, s_ObjectVsBP, s_ObjectPair );
-	s_pPhysics->SetGravity( JPH::Vec3( 0, 0, -9.81f ) );
+	s_pPhysics->SetGravity( JPH::Vec3( 0, 0, -9.81f ));
+
+	// Props often spawn close to each other; extra position iterations keep
+	// deep overlaps from launching bodies through one-sided map triangles.
+	JPH::PhysicsSettings settings = s_pPhysics->GetPhysicsSettings( );
+	settings.mNumVelocitySteps = 12;
+	settings.mNumPositionSteps = 4;
+	s_pPhysics->SetPhysicsSettings( settings );
 
 	s_WorldBody = JPH::BodyID( );
-	s_FloorBody = JPH::BodyID( );
-	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
-		s_BrushBodies[i] = JPH::BodyID( );
-	s_iBrushBodyCount = 0;
-	s_bBrushScanned = false;
+	s_FallbackFloorBody = JPH::BodyID( );
 	s_bJoltReady = true;
 	return true;
 }
@@ -241,33 +403,49 @@ static void ShutdownJolt( void )
 	if( !s_bJoltReady )
 		return;
 
+	// Constraints reference bodies, so drop them before the bodies go away.
+	for( int i = 0; i < PHYS_MAX_CONSTRAINTS; i++ )
+	{
+		PhysConstraintState &entry = s_Constraints[i];
+
+		if( !entry.used )
+			continue;
+		if( s_pPhysics && entry.constraint )
+			s_pPhysics->RemoveConstraint( entry.constraint.GetPtr( ));
+		entry.constraint = JPH::Ref<JPH::Constraint>( );
+		entry.used = false;
+	}
+
 	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
 	{
 		if( s_BodyUsed[i] )
+		{
 			DestroyJoltBody( &s_JoltBodies[i] );
+			s_BodyUsed[i] = false;
+		}
 	}
 
-	if( s_pPhysics )
+	for( int i = 0; i < PHYS_MAX_EDICTS; i++ )
 	{
-		JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
-		if( !s_WorldBody.IsInvalid( ))
+		if( s_CharacterBodies[i].used )
 		{
-			bi.RemoveBody( s_WorldBody );
-			bi.DestroyBody( s_WorldBody );
-		}
-		if( !s_FloorBody.IsInvalid( ))
-		{
-			bi.RemoveBody( s_FloorBody );
-			bi.DestroyBody( s_FloorBody );
-		}
-		for( int i = 0; i < s_iBrushBodyCount; i++ )
-		{
-			if( s_BrushBodies[i].IsInvalid( ))
-				continue;
-			bi.RemoveBody( s_BrushBodies[i] );
-			bi.DestroyBody( s_BrushBodies[i] );
+			DestroyBodyID( s_CharacterBodies[i].id );
+			s_CharacterBodies[i].used = false;
+			s_CharacterBodies[i].seen = false;
 		}
 	}
+
+	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
+	{
+		if( s_BrushBodies[i].used )
+		{
+			DestroyBodyID( s_BrushBodies[i].id );
+			s_BrushBodies[i].used = false;
+		}
+	}
+
+	DestroyBodyID( s_WorldBody );
+	DestroyBodyID( s_FallbackFloorBody );
 
 	delete s_pPhysics;
 	delete s_pJobs;
@@ -275,15 +453,14 @@ static void ShutdownJolt( void )
 	s_pPhysics = NULL;
 	s_pJobs = NULL;
 	s_pTemp = NULL;
-	s_WorldBody = JPH::BodyID( );
-	s_FloorBody = JPH::BodyID( );
-	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
-		s_BrushBodies[i] = JPH::BodyID( );
-	s_iBrushBodyCount = 0;
-	s_bBrushScanned = false;
 	s_bJoltReady = false;
+	s_iBrushBodyCount = 0;
+	s_iBodyCount = 0;
+
+	ClearPropShapeCache( );
 }
 
+// ------------------------------------------------------------------ BSP parse
 struct BspLump
 {
 	int32_t	offset;
@@ -294,6 +471,13 @@ struct BspHeader
 {
 	int32_t	version;
 	BspLump	lumps[15];
+};
+
+struct BspPlane
+{
+	float	normal[3];
+	float	dist;
+	int32_t	type;
 };
 
 struct BspVertex
@@ -308,13 +492,29 @@ struct BspEdge
 
 struct BspFace
 {
-	int16_t	planenum;
+	uint16_t planenum;
 	int16_t	side;
 	int32_t	firstedge;
 	int16_t	numedges;
 	int16_t	texinfo;
 	uint8_t	styles[4];
 	int32_t	lightofs;
+};
+
+struct BspTexInfo
+{
+	float	vecs[2][4];
+	int32_t	miptex;
+	int16_t	flags;
+	int16_t	faceinfo;
+};
+
+struct BspMipTex
+{
+	char		name[16];
+	uint32_t	width;
+	uint32_t	height;
+	uint32_t	offsets[4];
 };
 
 struct BspModel
@@ -328,13 +528,99 @@ struct BspModel
 	int32_t	numfaces;
 };
 
+static_assert( sizeof( BspHeader ) == 124, "BSP30 header layout" );
+static_assert( sizeof( BspPlane ) == 20, "BSP30 plane layout" );
+static_assert( sizeof( BspFace ) == 20, "BSP30 face layout" );
+static_assert( sizeof( BspTexInfo ) == 40, "BSP30 texinfo layout" );
+static_assert( sizeof( BspMipTex ) == 40, "BSP30 miptex layout" );
+static_assert( sizeof( BspModel ) == 64, "BSP30 model layout" );
+
 static bool BspLumpOk( const BspLump &lump, int fileLen )
 {
 	return lump.offset >= 0 && lump.length >= 0 &&
 		lump.offset <= fileLen && lump.length <= fileLen - lump.offset;
 }
 
-static bool BuildBspTriangles( const uint8_t *data, int len, int modelIndex, JPH::TriangleList &triangles )
+static bool BspTextureIsSolid( const char *name )
+{
+	char lower[32];
+	int n = 0;
+
+	if( !name || !name[0] )
+		return false;
+
+	for( ; name[n] && n < 31; n++ )
+	{
+		char c = name[n];
+
+		if( c >= 'A' && c <= 'Z' )
+			c += 'a' - 'A';
+		lower[n] = c;
+	}
+	lower[n] = 0;
+
+	// Transparent surfaces still collide. Liquids and special surfaces don't.
+	if( lower[0] == '{' )
+		return true;
+	if( lower[0] == '*' || lower[0] == '!' )
+		return false;
+
+	static const char *nonSolid[] =
+	{
+		"trigger", "hint", "skip", "null", "bevel", "origin", "sky"
+	};
+
+	for( size_t i = 0; i < sizeof( nonSolid ) / sizeof( nonSolid[0] ); i++ )
+	{
+		if( strstr( lower, nonSolid[i] ))
+			return false;
+	}
+
+	return true;
+}
+
+static bool BuildTextureSolidTable( const uint8_t *data, int len,
+	const BspHeader &hdr, std::vector<uint8_t> &solid )
+{
+	const BspLump &lump = hdr.lumps[2];
+	int32_t count;
+
+	solid.clear( );
+
+	if( !BspLumpOk( lump, len ) || lump.length < 4 )
+		return false;
+
+	const uint8_t *base = data + lump.offset;
+	memcpy( &count, base, sizeof( count ));
+
+	if( count <= 0 || count > 65536 )
+		return false;
+	if( count > ( lump.length - 4 ) / 4 )
+		return false;
+
+	solid.resize( (size_t)count, 0 );
+
+	for( int32_t i = 0; i < count; i++ )
+	{
+		int32_t offset;
+
+		memcpy( &offset, base + 4 + i * 4, sizeof( offset ));
+		if( offset < 0 || offset > lump.length - (int32_t)sizeof( BspMipTex ))
+			continue;
+
+		const BspMipTex *miptex = (const BspMipTex *)( base + offset );
+		char name[17];
+
+		memcpy( name, miptex->name, 16 );
+		name[16] = 0;
+		solid[(size_t)i] = BspTextureIsSolid( name ) ? 1 : 0;
+	}
+
+	return true;
+}
+
+static bool BuildBspTriangles( const uint8_t *data, int len, int modelIndex,
+	JPH::TriangleList &triangles, bool verbose )
 {
 	if( !data || len < (int)sizeof( BspHeader ))
 		return false;
@@ -343,25 +629,32 @@ static bool BuildBspTriangles( const uint8_t *data, int len, int modelIndex, JPH
 	if( hdr->version != 30 )
 		return false;
 
+	const BspLump &lumpPlanes = hdr->lumps[1];
 	const BspLump &lumpVertices = hdr->lumps[3];
+	const BspLump &lumpTexInfo = hdr->lumps[6];
 	const BspLump &lumpFaces = hdr->lumps[7];
 	const BspLump &lumpEdges = hdr->lumps[12];
-	const BspLump &lumpSurfedges = hdr->lumps[13];
+	const BspLump &lumpSurfEdges = hdr->lumps[13];
 	const BspLump &lumpModels = hdr->lumps[14];
 
-	if( !BspLumpOk( lumpVertices, len ) || !BspLumpOk( lumpFaces, len ) ||
-	    !BspLumpOk( lumpEdges, len ) || !BspLumpOk( lumpSurfedges, len ) ||
+	if( !BspLumpOk( lumpPlanes, len ) || !BspLumpOk( lumpVertices, len ) ||
+	    !BspLumpOk( lumpTexInfo, len ) || !BspLumpOk( lumpFaces, len ) ||
+	    !BspLumpOk( lumpEdges, len ) || !BspLumpOk( lumpSurfEdges, len ) ||
 	    !BspLumpOk( lumpModels, len ))
 		return false;
 
+	const BspPlane *planes = (const BspPlane *)( data + lumpPlanes.offset );
+	int planeCount = lumpPlanes.length / (int)sizeof( BspPlane );
 	const BspVertex *verts = (const BspVertex *)( data + lumpVertices.offset );
 	int vertCount = lumpVertices.length / (int)sizeof( BspVertex );
+	const BspTexInfo *texInfos = (const BspTexInfo *)( data + lumpTexInfo.offset );
+	int texInfoCount = lumpTexInfo.length / (int)sizeof( BspTexInfo );
 	const BspFace *faces = (const BspFace *)( data + lumpFaces.offset );
 	int faceCount = lumpFaces.length / (int)sizeof( BspFace );
 	const BspEdge *edges = (const BspEdge *)( data + lumpEdges.offset );
 	int edgeCount = lumpEdges.length / (int)sizeof( BspEdge );
-	const int32_t *surfedges = (const int32_t *)( data + lumpSurfedges.offset );
-	int surfedgeCount = lumpSurfedges.length / (int)sizeof( int32_t );
+	const int32_t *surfedges = (const int32_t *)( data + lumpSurfEdges.offset );
+	int surfedgeCount = lumpSurfEdges.length / (int)sizeof( int32_t );
 	const BspModel *models = (const BspModel *)( data + lumpModels.offset );
 	int modelCount = lumpModels.length / (int)sizeof( BspModel );
 
@@ -381,96 +674,185 @@ static bool BuildBspTriangles( const uint8_t *data, int len, int modelIndex, JPH
 	if( firstFace < 0 || numFaces <= 0 || firstFace + numFaces > faceCount )
 		return false;
 
-	Phys_Print( "[phys] BSP model %d: %d faces, %d vertices, %d triangles incoming\n",
-		modelIndex, numFaces, vertCount, (int)triangles.size( ));
+	std::vector<uint8_t> solid;
+	bool haveSolid = BuildTextureSolidTable( data, len, *hdr, solid );
+	int keptFaces = 0;
 
 	for( int f = 0; f < numFaces; f++ )
 	{
-		const BspFace *face = &faces[firstFace + f];
-		if( face->numedges < 3 || face->firstedge < 0 )
+		const BspFace &face = faces[firstFace + f];
+
+		if( face.numedges < 3 || face.firstedge < 0 )
+			continue;
+		if( face.texinfo < 0 || face.texinfo >= texInfoCount )
 			continue;
 
-		for( int i = 1; i < face->numedges - 1; i++ )
+		int miptex = texInfos[face.texinfo].miptex;
+
+		if( haveSolid )
 		{
-			int idx[3] = { 0, i, i + 1 };
+			if( miptex < 0 || miptex >= (int)solid.size( ) || !solid[(size_t)miptex] )
+				continue;
+		}
+
+		JPH::Vec3 planeNormal( 0, 0, 0 );
+		bool havePlane = false;
+
+		if( (int)face.planenum < planeCount )
+		{
+			const BspPlane &plane = planes[face.planenum];
+
+			planeNormal = JPH::Vec3( plane.normal[0], plane.normal[1], plane.normal[2] );
+			if( face.side )
+				planeNormal = -planeNormal;
+			havePlane = planeNormal.LengthSq( ) > 1.0e-8f;
+		}
+
+		bool faceOk = true;
+
+		for( int i = 1; i < face.numedges - 1 && faceOk; i++ )
+		{
 			JPH::Vec3 v[3];
 
 			for( int k = 0; k < 3; k++ )
 			{
-				int se = face->firstedge + idx[k];
-				int e;
-				int vi;
+				int index = ( k == 0 ) ? 0 : ( k == 1 ? i : i + 1 );
+				int surfedge = face.firstedge + index;
+				int edge;
+				int vertexIndex;
 
-				if( se < 0 || se >= surfedgeCount )
-					goto next_face;
-
-				e = surfedges[se];
-				if( e >= 0 )
+				if( surfedge < 0 || surfedge >= surfedgeCount )
 				{
-					if( e >= edgeCount )
-						goto next_face;
-					vi = edges[e].v[0];
+					faceOk = false;
+					break;
+				}
+
+				edge = surfedges[surfedge];
+				if( edge >= 0 )
+				{
+					if( edge >= edgeCount )
+					{
+						faceOk = false;
+						break;
+					}
+					vertexIndex = edges[edge].v[0];
 				}
 				else
 				{
-					if( -e >= edgeCount )
-						goto next_face;
-					vi = edges[-e].v[1];
+					if( -edge >= edgeCount )
+					{
+						faceOk = false;
+						break;
+					}
+					vertexIndex = edges[-edge].v[1];
 				}
 
-				if( vi < 0 || vi >= vertCount )
-					goto next_face;
+				if( vertexIndex < 0 || vertexIndex >= vertCount )
+				{
+					faceOk = false;
+					break;
+				}
 
-				v[k] = ToJolt( Vector( verts[vi].x, verts[vi].y, verts[vi].z ));
+				v[k] = ToJolt( Vector( verts[vertexIndex].x, verts[vertexIndex].y,
+					verts[vertexIndex].z ));
 			}
 
-			triangles.push_back( JPH::Triangle( v[0], v[2], v[1] ));
+			if( !faceOk )
+				break;
+
+			JPH::Vec3 cross = ( v[1] - v[0] ).Cross( v[2] - v[0] );
+
+			if( havePlane )
+			{
+				// BSP30 stores faces clockwise relative to their plane; Jolt
+				// wants front faces counter-clockwise.
+				if( cross.Dot( planeNormal ) < 0.0f )
+				{
+					JPH::Vec3 tmp = v[1];
+					v[1] = v[2];
+					v[2] = tmp;
+				}
+			}
+			else if( cross.LengthSq( ) < 1.0e-10f )
+			{
+				continue;
+			}
+
+			triangles.push_back( JPH::Triangle( v[0], v[1], v[2] ));
 		}
 
-next_face:
-		continue;
+		if( faceOk )
+			keptFaces++;
+	}
+
+	if( verbose )
+	{
+		Phys_Print( "[phys] BSP model %d: %d faces (%d solid), %d triangles\n",
+			modelIndex, numFaces, keptFaces, (int)triangles.size( ));
 	}
 
 	return !triangles.empty( );
 }
 
-static bool AddWorldMeshFromBsp( void )
+static bool LoadBspFile( byte **outData, int *outLen, char *outPath, size_t pathSize )
 {
 	const char *mapName = gpGlobals->mapname ? STRING( gpGlobals->mapname ) : NULL;
-	char path[128];
-	int len = 0;
 
 	if( !mapName || !mapName[0] )
 		return false;
 
 	if( strstr( mapName, ".bsp" ))
-		snprintf( path, sizeof( path ), "%s", mapName );
+		snprintf( outPath, pathSize, "%s", mapName );
 	else
-		snprintf( path, sizeof( path ), "maps/%s.bsp", mapName );
+		snprintf( outPath, pathSize, "maps/%s.bsp", mapName );
 
-	byte *data = (byte *)g_engfuncs.pfnLoadFileForMe( path, &len );
+	int len = 0;
+	byte *data = (byte *)g_engfuncs.pfnLoadFileForMe( outPath, &len );
 	if( !data )
 	{
-		Phys_Print( "[phys] could not load %s for collision\n", path );
+		Phys_Print( "[phys] could not load %s for collision\n", outPath );
 		return false;
 	}
 
+	*outData = data;
+	*outLen = len;
+	return true;
+}
+
+static bool AddWorldMeshFromBsp( void )
+{
+	char path[128];
+	byte *data = NULL;
+	int len = 0;
+
+	if( !LoadBspFile( &data, &len, path, sizeof( path )))
+		return false;
+
 	JPH::TriangleList triangles;
-	bool ok = BuildBspTriangles( data, len, 0, triangles );
-	g_engfuncs.pfnFreeFile( data );
+	bool ok = BuildBspTriangles( data, len, 0, triangles, true );
 
 	if( !ok )
+	{
+		g_engfuncs.pfnFreeFile( data );
 		return false;
+	}
 
 	JPH::MeshShapeSettings mesh( triangles );
 	JPH::ShapeSettings::ShapeResult result = mesh.Create( );
+
 	if( result.HasError( ))
 	{
 		Phys_Print( "[phys] BSP mesh error: %s\n", result.GetError( ).c_str( ));
+		g_engfuncs.pfnFreeFile( data );
 		return false;
 	}
+
 	{
 		JPH::AABox bounds = result.Get( )->GetLocalBounds( );
+
+		s_flWorldMinZ = bounds.mMin.GetZ( );
+		s_bWorldBoundsValid = true;
+
 		Phys_Print( "[phys] BSP shape bounds: min=(%.1f %.1f %.1f) max=(%.1f %.1f %.1f)\n",
 			bounds.mMin.GetX( ), bounds.mMin.GetY( ), bounds.mMin.GetZ( ),
 			bounds.mMax.GetX( ), bounds.mMax.GetY( ), bounds.mMax.GetZ( ));
@@ -478,136 +860,23 @@ static bool AddWorldMeshFromBsp( void )
 
 	JPH::BodyCreationSettings body( result.Get( ).GetPtr( ), JPH::RVec3::sZero( ),
 		JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
-	s_WorldBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body, JPH::EActivation::DontActivate );
+	s_WorldBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
+		JPH::EActivation::DontActivate );
 
-	// Safety ground at the detected BSP ground level. This also covers maps
-	// whose huge BSP face set makes Jolt's mesh tree unreliable.
-	float floorZ = 1.0e30f;
-	float minX = 1.0e30f, maxX = -1.0e30f, minY = 1.0e30f, maxY = -1.0e30f;
-	for( const JPH::Triangle &tri : triangles )
+	if( s_WorldBody.IsInvalid( ))
 	{
-		JPH::Vec3 a( tri.mV[0].x, tri.mV[0].y, tri.mV[0].z );
-		JPH::Vec3 b( tri.mV[1].x, tri.mV[1].y, tri.mV[1].z );
-		JPH::Vec3 c( tri.mV[2].x, tri.mV[2].y, tri.mV[2].z );
-		JPH::Vec3 n = ( b - a ).Cross( c - a );
-		for( int k = 0; k < 3; k++ )
-		{
-			minX = Q_min( minX, tri.mV[k].x ); maxX = Q_max( maxX, tri.mV[k].x );
-			minY = Q_min( minY, tri.mV[k].y ); maxY = Q_max( maxY, tri.mV[k].y );
-		}
-		if( n.GetZ( ) > 0.5f && tri.mV[0].z < floorZ )
-			floorZ = tri.mV[0].z;
+		g_engfuncs.pfnFreeFile( data );
+		return false;
 	}
 
-	if( floorZ < 1.0e20f && maxX > minX && maxY > minY )
-	{
-		float halfZ = 16.0f * SBOX_UNITS_TO_METERS;
-		JPH::BoxShapeSettings ground( JPH::Vec3(( maxX - minX ) * 0.5f + 1.0f,
-			( maxY - minY ) * 0.5f + 1.0f, halfZ ), 0.0f );
-		JPH::ShapeSettings::ShapeResult groundResult = ground.Create( );
-		if( !groundResult.HasError( ))
-		{
-			JPH::BodyCreationSettings groundBody( groundResult.Get( ).GetPtr( ),
-				JPH::RVec3(( minX + maxX ) * 0.5f, ( minY + maxY ) * 0.5f, floorZ - halfZ ),
-				JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
-			s_FloorBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( groundBody, JPH::EActivation::DontActivate );
-			Phys_Print( "[phys] BSP safety ground z=%.2f m\n", floorZ );
-		}
-	}
+	// Keep the file around until the first step, when map entities have
+	// spawned and brush models can be scanned.
+	s_pBspData = data;
+	s_iBspLen = len;
+	snprintf( s_BspPath, sizeof( s_BspPath ), "%s", path );
 
-	s_pPhysics->OptimizeBroadPhase( );
 	Phys_Print( "[phys] BSP collision: %s, %d triangles\n", path, (int)triangles.size( ));
-
-	return !s_WorldBody.IsInvalid( );
-}
-
-static bool AddWorldMesh( const SBoxWorldModel *model )
-{
-	JPH::TriangleList triangles;
-
-	if( !model )
-		return false;
-
-	Phys_Print( "[phys] world model: surf=%d first=%d verts=%d edges=%d surfedges=%d edges16=%p edges32=%p\n",
-		model->numsurfaces, model->firstmodelsurface, model->numvertexes, model->numedges,
-		model->numsurfedges, (void *)model->edges16, (void *)model->edges32 );
-
-	if( !model->surfaces || !model->surfedges || !model->vertexes ||
-	    !model->edges16 || model->numedges <= 0 )
-		return false;
-
-	int surfCount = model->nummodelsurfaces > 0 ? model->nummodelsurfaces : model->numsurfaces;
-	int firstSurf = model->firstmodelsurface;
-
-	if( surfCount <= 0 || firstSurf < 0 || firstSurf + surfCount > model->numsurfaces )
-		return false;
-
-	for( int s = 0; s < surfCount; s++ )
-	{
-		const SBoxWorldSurface *surf = &model->surfaces[firstSurf + s];
-		if( surf->numedges < 3 || surf->firstedge < 0 )
-			continue;
-
-		for( int i = 1; i < surf->numedges - 1; i++ )
-		{
-			int idx[3] = { 0, i, i + 1 };
-			JPH::Vec3 v[3];
-
-			for( int k = 0; k < 3; k++ )
-			{
-				int se = surf->firstedge + idx[k];
-				int edge;
-				int vertexIndex;
-
-				if( se < 0 || se >= model->numsurfedges )
-					goto next_surface;
-
-				edge = model->surfedges[se];
-				if( edge >= 0 )
-				{
-					if( edge >= model->numedges )
-						goto next_surface;
-					vertexIndex = model->edges16[edge].v[0];
-				}
-				else
-				{
-					if( -edge >= model->numedges )
-						goto next_surface;
-					vertexIndex = model->edges16[-edge].v[1];
-				}
-
-				if( vertexIndex < 0 || vertexIndex >= model->numvertexes )
-					goto next_surface;
-
-				v[k] = ToJolt( Vector( model->vertexes[vertexIndex].position[0],
-					model->vertexes[vertexIndex].position[1],
-					model->vertexes[vertexIndex].position[2] ));
-			}
-
-			triangles.push_back( JPH::Triangle( v[0], v[2], v[1] ));
-		}
-
-next_surface:
-		continue;
-	}
-
-	if( triangles.empty( ))
-		return false;
-
-	JPH::MeshShapeSettings mesh( triangles );
-	JPH::ShapeSettings::ShapeResult result = mesh.Create( );
-	if( result.HasError( ))
-	{
-		Phys_Print( "[phys] world mesh error: %s\n", result.GetError( ).c_str( ));
-		return false;
-	}
-
-	JPH::BodyCreationSettings body( result.Get( ).GetPtr( ), JPH::RVec3::sZero( ),
-		JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
-	s_WorldBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body, JPH::EActivation::DontActivate );
-
-	Phys_Print( "[phys] world mesh: %d surfaces, %d triangles\n", surfCount, (int)triangles.size( ));
-	return !s_WorldBody.IsInvalid( );
+	return true;
 }
 
 static void AddFallbackFloor( void )
@@ -615,43 +884,126 @@ static void AddFallbackFloor( void )
 	JPH::BoxShapeSettings floor( JPH::Vec3( 2048.0f * SBOX_UNITS_TO_METERS,
 		2048.0f * SBOX_UNITS_TO_METERS, 32.0f * SBOX_UNITS_TO_METERS ), 0.0f );
 	JPH::ShapeSettings::ShapeResult result = floor.Create( );
+
 	if( result.HasError( ))
 		return;
 
 	JPH::BodyCreationSettings body( result.Get( ).GetPtr( ),
-		JPH::RVec3( 0, 0, -1024.0f * SBOX_UNITS_TO_METERS - 32.0f * SBOX_UNITS_TO_METERS ),
+		JPH::RVec3( 0, 0, -8192.0f * SBOX_UNITS_TO_METERS ),
 		JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
+	s_FallbackFloorBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
+		JPH::EActivation::DontActivate );
 
-	s_FloorBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body, JPH::EActivation::DontActivate );
-	Phys_Print( "[phys] fallback floor at z=-1024 units\n" );
+	Phys_Print( "[phys] fallback floor at z=-8192 units (BSP collision unavailable)\n" );
+}
+
+// ------------------------------------------------------------------ brushes
+static bool IsBrushEntitySkipped( const char *classname )
+{
+	return stricmp( classname, "func_illusionary" ) == 0 ||
+		stricmp( classname, "func_ladder" ) == 0 ||
+		stricmp( classname, "func_water" ) == 0;
+}
+
+static bool BuildBrushShape( const JPH::TriangleList &triangles,
+	const Vector &angles, bool moving, JPH::ShapeRefC &outShape,
+	JPH::Quat &outRotation )
+{
+	outRotation = GoldAnglesToQuat( angles );
+
+	if( triangles.empty( ))
+		return false;
+
+	if( !moving )
+	{
+		JPH::MeshShapeSettings mesh( triangles );
+		JPH::ShapeSettings::ShapeResult result = mesh.Create( );
+
+		if( result.HasError( ))
+			return false;
+
+		outShape = result.Get( );
+		return true;
+	}
+
+	std::vector<JPH::Vec3> points;
+
+	points.reserve( (size_t)triangles.size( ) * 3 );
+
+	for( const JPH::Triangle &tri : triangles )
+	{
+		for( int k = 0; k < 3; k++ )
+			points.push_back( JPH::Vec3( tri.mV[k].x, tri.mV[k].y, tri.mV[k].z ));
+	}
+
+	if( points.size( ) >= 4 )
+	{
+		JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.01f );
+		JPH::ShapeSettings::ShapeResult result = hull.Create( );
+
+		if( !result.HasError( ))
+		{
+			outShape = result.Get( );
+			return true;
+		}
+	}
+
+	// Concave or degenerate brush: fall back to its local bounding box.
+	JPH::Vec3 mn = points[0], mx = points[0];
+
+	for( size_t i = 1; i < points.size( ); i++ )
+	{
+		mn = JPH::Vec3::sMin( mn, points[i] );
+		mx = JPH::Vec3::sMax( mx, points[i] );
+	}
+
+	JPH::Vec3 half = ( mx - mn ) * 0.5f;
+	JPH::Vec3 center = ( mx + mn ) * 0.5f;
+
+	if( half.GetX( ) < 0.005f ) half.SetX( 0.005f );
+	if( half.GetY( ) < 0.005f ) half.SetY( 0.005f );
+	if( half.GetZ( ) < 0.005f ) half.SetZ( 0.005f );
+
+	JPH::BoxShapeSettings box( half, 0.0f );
+	JPH::ShapeSettings::ShapeResult boxResult = box.Create( );
+
+	if( boxResult.HasError( ))
+		return false;
+
+	JPH::RotatedTranslatedShapeSettings translated( center, JPH::Quat::sIdentity( ),
+		boxResult.Get( ).GetPtr( ));
+	JPH::ShapeSettings::ShapeResult result = translated.Create( );
+
+	if( result.HasError( ))
+		return false;
+
+	outShape = result.Get( );
+	return true;
 }
 
 static void AddBrushEntityBodies( void )
 {
-	const char *mapName = gpGlobals->mapname ? STRING( gpGlobals->mapname ) : NULL;
-	char path[128];
-	int len = 0;
-
-	if( !mapName || !mapName[0] )
+	if( !s_pBspData || !s_pPhysics )
+	{
+		Phys_Print( "[phys] brush entities: no BSP data\n" );
 		return;
+	}
 
-	if( strstr( mapName, ".bsp" ))
-		snprintf( path, sizeof( path ), "%s", mapName );
-	else
-		snprintf( path, sizeof( path ), "maps/%s.bsp", mapName );
+	const uint8_t *data = s_pBspData;
+	int len = s_iBspLen;
+	int staticCount = 0;
+	int movingCount = 0;
+	int maxEntities = gpGlobals->maxEntities;
 
-	byte *data = (byte *)g_engfuncs.pfnLoadFileForMe( path, &len );
-	if( !data )
-		return;
+	if( maxEntities > PHYS_MAX_EDICTS )
+		maxEntities = PHYS_MAX_EDICTS;
 
-	int added = 0;
-	for( int i = 1; i < gpGlobals->maxEntities && added < PHYS_MAX_BRUSH_BODIES; i++ )
+	for( int i = 1; i < maxEntities && s_iBrushBodyCount < PHYS_MAX_BRUSH_BODIES; i++ )
 	{
 		edict_t *pent = INDEXENT( i );
 		const char *classname;
 		const char *modelName;
 		int modelIndex;
-		JPH::TriangleList triangles;
 
 		if( FNullEnt( pent ) || pent->free || FBitSet( pent->v.flags, FL_KILLME ))
 			continue;
@@ -659,8 +1011,7 @@ static void AddBrushEntityBodies( void )
 			continue;
 
 		classname = pent->v.classname ? STRING( pent->v.classname ) : NULL;
-		if( !classname || ( stricmp( classname, "func_wall" ) != 0 &&
-		    stricmp( classname, "func_illusionary" ) != 0 ))
+		if( !classname || IsBrushEntitySkipped( classname ))
 			continue;
 
 		modelName = pent->v.model ? STRING( pent->v.model ) : NULL;
@@ -671,31 +1022,489 @@ static void AddBrushEntityBodies( void )
 		if( modelIndex <= 0 )
 			continue;
 
-		if( !BuildBspTriangles( data, len, modelIndex, triangles ))
+		Vector origin = pent->v.origin;
+		Vector angles = pent->v.angles;
+		JPH::TriangleList triangles;
+
+		// BSP submodel vertices are already in the entity's local space (or
+		// world space when origin is 0). Do not subtract the origin or apply
+		// the inverse rotation a second time.
+		if( !BuildBspTriangles( data, len, modelIndex, triangles, false ))
 			continue;
 
-		JPH::MeshShapeSettings mesh( triangles );
-		JPH::ShapeSettings::ShapeResult result = mesh.Create( );
-		if( result.HasError( ))
+		bool moving = ( pent->v.movetype == MOVETYPE_PUSH );
+		JPH::ShapeRefC shape;
+		JPH::Quat rotation;
+
+		if( !BuildBrushShape( triangles, angles, moving, shape, rotation ))
 			continue;
 
-		JPH::BodyCreationSettings body( result.Get( ).GetPtr( ),
-			JPH::RVec3( ToJolt( Vector( pent->v.origin ))), JPH::Quat::sIdentity( ),
-			JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
-		JPH::BodyID id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body, JPH::EActivation::DontActivate );
+		JPH::BodyCreationSettings body( shape.GetPtr( ), ToJoltR( origin ), rotation,
+			moving ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+			moving ? SBoxLayers::MOVING : SBoxLayers::NON_MOVING );
 
-		if( !id.IsInvalid( ))
+		if( moving )
 		{
-			s_BrushBodies[s_iBrushBodyCount++] = id;
-			added++;
-			Phys_Print( "[phys] brush collision: %s model=%s, %d triangles\n",
-				classname, modelName, (int)triangles.size( ));
+			body.mAllowSleeping = false;
+			body.mFriction = 0.8f;
+			body.mRestitution = 0.0f;
+		}
+
+		JPH::BodyID id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
+			JPH::EActivation::DontActivate );
+
+		if( id.IsInvalid( ))
+			continue;
+
+		BrushBodyState &brush = s_BrushBodies[s_iBrushBodyCount++];
+
+		brush.id = id;
+		brush.edictIndex = i;
+		brush.moving = moving;
+		brush.used = true;
+
+		if( moving )
+			movingCount++;
+		else
+			staticCount++;
+	}
+
+	if( s_pBspData )
+	{
+		g_engfuncs.pfnFreeFile( s_pBspData );
+		s_pBspData = NULL;
+		s_iBspLen = 0;
+	}
+
+	Phys_Print( "[phys] brush entities: %d static, %d moving\n", staticCount, movingCount );
+}
+
+static void UpdateBrushBodies( float dt )
+{
+	if( !s_pPhysics )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
+	{
+		BrushBodyState &brush = s_BrushBodies[i];
+
+		if( !brush.used )
+			continue;
+
+		edict_t *pent = INDEXENT( brush.edictIndex );
+
+		if( FNullEnt( pent ) || pent->free || FBitSet( pent->v.flags, FL_KILLME ) ||
+		    pent->v.solid != SOLID_BSP || pent->v.modelindex <= 0 )
+		{
+			DestroyBodyID( brush.id );
+			brush.used = false;
+			if( s_iBrushBodyCount > 0 )
+				s_iBrushBodyCount--;
+			continue;
+		}
+
+		if( brush.moving )
+		{
+			bi.MoveKinematic( brush.id, ToJoltR( Vector( pent->v.origin )),
+				GoldAnglesToQuat( Vector( pent->v.angles )), dt );
+		}
+	}
+}
+
+// ------------------------------------------------------------------ characters
+static void UpdateCharacterBodies( float dt )
+{
+	if( !s_pPhysics )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+	int maxEntities = gpGlobals->maxEntities;
+
+	if( maxEntities > PHYS_MAX_EDICTS )
+		maxEntities = PHYS_MAX_EDICTS;
+
+	for( int i = 1; i < maxEntities; i++ )
+	{
+		if( s_CharacterBodies[i].used )
+			s_CharacterBodies[i].seen = false;
+	}
+
+	for( int i = 1; i < maxEntities; i++ )
+	{
+		edict_t *pent = INDEXENT( i );
+		Vector absmin, absmax, center, half;
+		CharacterBodyState &character = s_CharacterBodies[i];
+
+		if( FNullEnt( pent ) || pent->free )
+			continue;
+		if( !FBitSet( pent->v.flags, FL_CLIENT | FL_MONSTER ))
+			continue;
+		if( FBitSet( pent->v.flags, FL_KILLME ) || pent->v.deadflag != DEAD_NO )
+			continue;
+		if( pent->v.solid == SOLID_NOT )
+			continue;
+
+		absmin = Vector( pent->v.absmin );
+		absmax = Vector( pent->v.absmax );
+
+		if( absmax.x <= absmin.x || absmax.y <= absmin.y || absmax.z <= absmin.z )
+			continue;
+
+		center = ( absmin + absmax ) * 0.5f;
+		half = ( absmax - absmin ) * ( 0.5f * SBOX_UNITS_TO_METERS );
+
+		if( half.x < 0.05f ) half.x = 0.05f;
+		if( half.y < 0.05f ) half.y = 0.05f;
+		if( half.z < 0.05f ) half.z = 0.05f;
+		if( half.x > 8.0f || half.y > 8.0f || half.z > 8.0f )
+			continue;
+
+		if( character.used &&
+		    ( fabsf( character.half[0] - half.x ) > 0.02f ||
+		      fabsf( character.half[1] - half.y ) > 0.02f ||
+		      fabsf( character.half[2] - half.z ) > 0.02f ))
+		{
+			DestroyBodyID( character.id );
+			character.used = false;
+		}
+
+		if( !character.used )
+		{
+			JPH::BoxShapeSettings box( JPH::Vec3( half.x, half.y, half.z ), 0.0f );
+			JPH::ShapeSettings::ShapeResult result = box.Create( );
+
+			if( result.HasError( ))
+				continue;
+
+			JPH::BodyCreationSettings body( result.Get( ).GetPtr( ), ToJoltR( center ),
+				JPH::Quat::sIdentity( ), JPH::EMotionType::Kinematic,
+				SBoxLayers::CHARACTER );
+			body.mAllowSleeping = false;
+			body.mFriction = 0.5f;
+			body.mRestitution = 0.0f;
+			body.mCollideKinematicVsNonDynamic = false;
+
+			character.id = bi.CreateAndAddBody( body, JPH::EActivation::DontActivate );
+
+			if( character.id.IsInvalid( ))
+				continue;
+
+			character.half[0] = half.x;
+			character.half[1] = half.y;
+			character.half[2] = half.z;
+			character.used = true;
+			character.seen = true;
+			continue;
+		}
+
+		bi.MoveKinematic( character.id, ToJoltR( center ), JPH::Quat::sIdentity( ), dt );
+		character.seen = true;
+	}
+
+	for( int i = 1; i < maxEntities; i++ )
+	{
+		CharacterBodyState &character = s_CharacterBodies[i];
+
+		if( character.used && !character.seen )
+		{
+			DestroyBodyID( character.id );
+			character.used = false;
+		}
+	}
+}
+
+// ------------------------------------------------------------------ prop shapes
+static bool Phys_StringEqualI( const char *a, const char *b )
+{
+	if( !a || !b )
+		return a == b;
+
+	while( *a && *b )
+	{
+		char ca = *a++;
+		char cb = *b++;
+
+		if( ca >= 'A' && ca <= 'Z' ) ca += 'a' - 'A';
+		if( cb >= 'A' && cb <= 'Z' ) cb += 'a' - 'A';
+		if( ca != cb )
+			return false;
+	}
+
+	return *a == 0 && *b == 0;
+}
+
+static JPH::ShapeRefC CreatePropShape( CPropSandbox *pProp )
+{
+	const char *name = ( pProp && pProp->m_iszModel ) ? STRING( pProp->m_iszModel ) : NULL;
+	const SBoxModelGeometry *geometry = SBox_GetModelGeometry( name );
+
+	if( geometry && geometry->valid && geometry->pointCount >= 4 )
+	{
+		std::vector<JPH::Vec3> points;
+
+		points.reserve( (size_t)geometry->pointCount );
+
+		for( int i = 0; i < geometry->pointCount; i++ )
+			points.push_back( ToJolt( geometry->points[i] ));
+
+		JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.01f );
+		hull.mHullTolerance = 0.001f;
+
+		JPH::ShapeSettings::ShapeResult result = hull.Create( );
+
+		if( !result.HasError( ))
+			return result.Get( );
+
+		Phys_Print( "[phys] hull failed for %s: %s\n", name ? name : "?",
+			result.GetError( ).c_str( ));
+	}
+
+	Vector mins, maxs;
+
+	if( geometry && geometry->valid )
+	{
+		mins = geometry->mins;
+		maxs = geometry->maxs;
+	}
+	else if( pProp && pProp->m_vecMaxs.x > pProp->m_vecMins.x &&
+		 pProp->m_vecMaxs.y > pProp->m_vecMins.y &&
+		 pProp->m_vecMaxs.z > pProp->m_vecMins.z )
+	{
+		mins = pProp->m_vecMins;
+		maxs = pProp->m_vecMaxs;
+	}
+	else if( pProp && pProp->pev && pProp->pev->maxs.x > pProp->pev->mins.x &&
+		 pProp->pev->maxs.y > pProp->pev->mins.y &&
+		 pProp->pev->maxs.z > pProp->pev->mins.z )
+	{
+		mins = pProp->pev->mins;
+		maxs = pProp->pev->maxs;
+	}
+	else
+	{
+		mins = Vector( -16, -16, 0 );
+		maxs = Vector( 16, 16, 32 );
+	}
+
+	Vector center = ( mins + maxs ) * 0.5f;
+	Vector half = ( maxs - mins ) * 0.5f;
+
+	if( half.x < 0.5f ) half.x = 0.5f;
+	if( half.y < 0.5f ) half.y = 0.5f;
+	if( half.z < 0.5f ) half.z = 0.5f;
+
+	JPH::BoxShapeSettings box( ToJolt( half ), 0.0f );
+	JPH::ShapeSettings::ShapeResult boxResult = box.Create( );
+
+	if( boxResult.HasError( ))
+		return JPH::ShapeRefC( );
+
+	// Keep the shape origin at the GoldSrc model origin, not at the box centre.
+	JPH::RotatedTranslatedShapeSettings translated( ToJolt( center ),
+		JPH::Quat::sIdentity( ), boxResult.Get( ).GetPtr( ));
+	JPH::ShapeSettings::ShapeResult result = translated.Create( );
+
+	if( result.HasError( ))
+		return JPH::ShapeRefC( );
+
+	return result.Get( );
+}
+
+static JPH::ShapeRefC GetPropShape( CPropSandbox *pProp )
+{
+	const char *name = ( pProp && pProp->m_iszModel ) ? STRING( pProp->m_iszModel ) : NULL;
+
+	if( name && name[0] )
+	{
+		for( int i = 0; i < s_iPropShapeCount; i++ )
+		{
+			if( s_PropShapes[i].used && Phys_StringEqualI( s_PropShapes[i].name, name ))
+				return s_PropShapes[i].shape;
 		}
 	}
 
-	g_engfuncs.pfnFreeFile( data );
-	if( added == 0 )
-		Phys_Print( "[phys] brush entities: none found\n" );
+	if( s_iPropShapeCount >= PHYS_MAX_PROP_SHAPES )
+	{
+		static bool logged = false;
+
+		if( !logged )
+		{
+			logged = true;
+			Phys_Print( "[phys] prop shape cache full (%d)\n", PHYS_MAX_PROP_SHAPES );
+		}
+		return JPH::ShapeRefC( );
+	}
+
+	PropShapeCacheEntry &entry = s_PropShapes[s_iPropShapeCount];
+
+	entry.used = true;
+	snprintf( entry.name, sizeof( entry.name ), "%s", name ? name : "" );
+	entry.shape = CreatePropShape( pProp );
+	s_iPropShapeCount++;
+
+	return entry.shape;
+}
+
+// ------------------------------------------------------------------ control
+static void ApplyLinearControl( JoltBodyState *state )
+{
+	if( !state || !state->valid || !state->hasMoveTarget || !s_pPhysics )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+	JPH::Vec3 delta = ToVec3( state->moveTarget - bi.GetPosition( state->id ));
+	JPH::Vec3 velocity = delta * PHYS_POSITION_GAIN;
+	float speed = velocity.Length( );
+
+	if( speed > PHYS_MAX_LINEAR_SPEED )
+		velocity *= PHYS_MAX_LINEAR_SPEED / speed;
+	if( delta.LengthSq( ) < 1.0e-6f )
+		velocity = JPH::Vec3::sZero( );
+
+	bi.SetLinearVelocity( state->id, velocity );
+	bi.ActivateBody( state->id );
+
+	if( state->prop && state->prop->pev )
+		state->prop->pev->velocity = ToGold( velocity );
+}
+
+static void ApplyAngularControl( JoltBodyState *state )
+{
+	if( !state || !state->valid || !state->hasRotationTarget || !s_pPhysics )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+	JPH::Quat current = bi.GetRotation( state->id );
+	JPH::Quat error = ( state->rotationTarget * current.Inversed( )).Normalized( );
+	JPH::Vec3 axis;
+	float angle;
+
+	error.GetAxisAngle( axis, angle );
+
+	JPH::Vec3 velocity = axis * ( angle * PHYS_ROTATION_GAIN );
+	float speed = velocity.Length( );
+
+	if( speed > PHYS_MAX_ANGULAR_SPEED )
+		velocity *= PHYS_MAX_ANGULAR_SPEED / speed;
+	if( angle < 1.0e-4f )
+		velocity = JPH::Vec3::sZero( );
+
+	bi.SetAngularVelocity( state->id, velocity );
+	bi.ActivateBody( state->id );
+}
+
+static void ApplyHeldControl( void )
+{
+	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
+	{
+		JoltBodyState *state = &s_JoltBodies[i];
+
+		if( !s_BodyUsed[i] || !state->valid || !state->held )
+			continue;
+
+		if( state->hasMoveTarget )
+			ApplyLinearControl( state );
+		if( state->hasRotationTarget )
+			ApplyAngularControl( state );
+	}
+}
+
+static void SyncPropBodies( void )
+{
+	if( !s_pPhysics )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
+	{
+		JoltBodyState *state = &s_JoltBodies[i];
+		CPropSandbox *pProp = state->prop;
+
+		if( !s_BodyUsed[i] || !state->valid || !pProp || !pProp->pev )
+			continue;
+		if( FBitSet( pProp->pev->flags, FL_KILLME ))
+			continue;
+
+		JPH::RVec3 position = bi.GetPosition( state->id );
+
+		// A one-sided map mesh can let a body squeezed by overlapping props
+		// through the floor. Recover it instead of losing it in the void.
+		if( s_bWorldBoundsValid && position.GetZ( ) < s_flWorldMinZ - 4.0f )
+		{
+			if( state->recoveries < 8 )
+			{
+				state->recoveries++;
+				position = JPH::RVec3( state->spawnPosition.GetX( ),
+					state->spawnPosition.GetY( ),
+					state->spawnPosition.GetZ( ) + (float)state->recoveries );
+
+				bi.SetPositionAndRotation( state->id, position,
+					bi.GetRotation( state->id ), JPH::EActivation::Activate );
+				bi.SetLinearVelocity( state->id, JPH::Vec3::sZero( ));
+				bi.SetAngularVelocity( state->id, JPH::Vec3::sZero( ));
+
+				Phys_Print( "[phys] recovered fallen prop %s at (%.0f %.0f %.0f), try %d\n",
+					pProp->m_iszModel ? STRING( pProp->m_iszModel ) : "?",
+					pProp->pev->origin.x, pProp->pev->origin.y, pProp->pev->origin.z,
+					state->recoveries );
+			}
+		}
+		else
+		{
+			state->recoveries = 0;
+		}
+
+		if( !bi.IsActive( state->id ))
+			continue;
+
+		JPH::Quat rotation = bi.GetRotation( state->id );
+		Vector origin = ToGoldR( position );
+		Vector angles = QuatToGoldAngles( rotation );
+
+		if( fabsf( origin.x - pProp->pev->origin.x ) < 0.001f &&
+		    fabsf( origin.y - pProp->pev->origin.y ) < 0.001f &&
+		    fabsf( origin.z - pProp->pev->origin.z ) < 0.001f &&
+		    fabsf( angles.x - pProp->pev->angles.x ) < 0.001f &&
+		    fabsf( angles.y - pProp->pev->angles.y ) < 0.001f &&
+		    fabsf( angles.z - pProp->pev->angles.z ) < 0.001f )
+			continue;
+
+		pProp->pev->origin = origin;
+		pProp->pev->angles = angles;
+
+		{
+			JPH::BodyLockRead lock( s_pPhysics->GetBodyLockInterface( ), state->id );
+
+			if( lock.Succeeded( ))
+			{
+				const JPH::AABox &bounds = lock.GetBody( ).GetWorldSpaceBounds( );
+				Vector worldMin = ToGold( bounds.mMin );
+				Vector worldMax = ToGold( bounds.mMax );
+
+				pProp->pev->mins = worldMin - origin;
+				pProp->pev->maxs = worldMax - origin;
+			}
+		}
+
+		SET_ORIGIN( ENT( pProp->pev ), pProp->pev->origin );
+
+		if( state->frozen )
+		{
+			pProp->pev->velocity = g_vecZero;
+			pProp->pev->avelocity = g_vecZero;
+		}
+		else
+		{
+			pProp->pev->velocity = ToGold( bi.GetLinearVelocity( state->id ));
+
+			JPH::Vec3 angular = bi.GetAngularVelocity( state->id );
+			pProp->pev->avelocity = Vector( angular.GetX( ) * 57.29578f,
+				angular.GetY( ) * 57.29578f, angular.GetZ( ) * 57.29578f );
+		}
+	}
 }
 
 class CPhysWorldEvents : public ISandboxEventListener
@@ -742,18 +1551,27 @@ void Phys_InitWorld( void )
 		Phys_ShutdownWorld( );
 
 	memset( s_Bodies, 0, sizeof( s_Bodies ));
+	memset( s_BodyUsed, 0, sizeof( s_BodyUsed ));
 	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
 		s_JoltBodies[i] = JoltBodyState( );
-	memset( s_BodyUsed, 0, sizeof( s_BodyUsed ));
+	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
+		s_BrushBodies[i] = BrushBodyState( );
+	for( int i = 0; i < PHYS_MAX_EDICTS; i++ )
+		s_CharacterBodies[i] = CharacterBodyState( );
+	for( int i = 0; i < PHYS_MAX_CONSTRAINTS; i++ )
+		s_Constraints[i] = PhysConstraintState( );
+
 	s_iNextBodyId = 1;
 	s_iBodyCount = 0;
 	s_flLastStepMs = 0.0f;
 	s_dAccumulator = 0.0;
-	s_bWorldReady = true;
-	s_bBrushScanned = false;
 	s_iBrushBodyCount = 0;
-	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
-		s_BrushBodies[i] = JPH::BodyID( );
+	s_bBrushScanned = false;
+	s_iNextConstraintId = 1;
+	s_pBspData = NULL;
+	s_iBspLen = 0;
+	s_BspPath[0] = 0;
+	s_bWorldReady = true;
 
 	SBoxEvents_Register( &s_WorldEvents );
 
@@ -769,26 +1587,9 @@ void Phys_InitWorld( void )
 		return;
 	}
 
-	void *pvModel = GET_MODEL_PTR( ENT( 0 ));
-	// pfnGetModelPtr is a studio-model helper in Xash; brush world models
-	// usually return null. Try it first, then read the BSP itself (maps/*.bsp).
-	bool meshOk = false;
+	ClearPropShapeCache( );
 
-	if( pvModel )
-	{
-		const SBoxWorldModel *world = (const SBoxWorldModel *)pvModel;
-		Phys_Print( "[phys] worldmodel ENT(0): numsurfaces=%d vertices=%d edges=%d\n",
-			world->numsurfaces, world->numvertexes, world->numedges );
-		meshOk = world->numsurfaces > 0 && AddWorldMesh( world );
-	}
-	else
-	{
-		Phys_Print( "[phys] worldmodel ENT(0) unavailable; parsing BSP file\n" );
-	}
-
-	if( !meshOk )
-		meshOk = AddWorldMeshFromBsp( );
-	if( !meshOk )
+	if( !AddWorldMeshFromBsp( ))
 		AddFallbackFloor( );
 
 	Phys_Print( "[phys] Jolt ready (units=%.3f m, gravity -9.81)\n", SBOX_UNITS_TO_METERS );
@@ -804,6 +1605,13 @@ void Phys_ShutdownWorld( void )
 	if( s_bJoltReady )
 		ShutdownJolt( );
 
+	if( s_pBspData )
+	{
+		g_engfuncs.pfnFreeFile( s_pBspData );
+		s_pBspData = NULL;
+		s_iBspLen = 0;
+	}
+
 	s_bWorldReady = false;
 	s_iBodyCount = 0;
 	s_flLastStepMs = 0.0f;
@@ -811,6 +1619,16 @@ void Phys_ShutdownWorld( void )
 	memset( s_BodyUsed, 0, sizeof( s_BodyUsed ));
 	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
 		s_JoltBodies[i] = JoltBodyState( );
+	for( int i = 0; i < PHYS_MAX_BRUSH_BODIES; i++ )
+		s_BrushBodies[i] = BrushBodyState( );
+	for( int i = 0; i < PHYS_MAX_EDICTS; i++ )
+		s_CharacterBodies[i] = CharacterBodyState( );
+	for( int i = 0; i < PHYS_MAX_CONSTRAINTS; i++ )
+		s_Constraints[i] = PhysConstraintState( );
+
+	s_iBrushBodyCount = 0;
+	s_bBrushScanned = false;
+	s_iNextConstraintId = 1;
 
 	Phys_Print( "[phys] world shut down\n" );
 }
@@ -826,6 +1644,8 @@ void Phys_Step( float dt )
 	if( dt <= 0.0f )
 		return;
 
+	double startMs = Phys_NowMs( );
+
 	if( !s_bBrushScanned )
 	{
 		s_bBrushScanned = true;
@@ -833,59 +1653,38 @@ void Phys_Step( float dt )
 		s_pPhysics->OptimizeBroadPhase( );
 	}
 
-	double startMs = Phys_NowMs( );
-	int steps = 0;
-
 	s_dAccumulator += dt;
-	while( s_dAccumulator >= PHYS_FIXED_DT && steps < PHYS_MAX_SUBSTEPS )
+
+	int steps = (int)( s_dAccumulator / PHYS_FIXED_DT );
+	if( steps > PHYS_MAX_SUBSTEPS )
+		steps = PHYS_MAX_SUBSTEPS;
+
+	if( steps <= 0 )
 	{
-		s_pPhysics->Update( PHYS_FIXED_DT, 1, s_pTemp, s_pJobs );
-		s_dAccumulator -= PHYS_FIXED_DT;
-		steps++;
+		s_flLastStepMs = (float)( Phys_NowMs( ) - startMs );
+		if( s_flLastStepMs < 0.0f )
+			s_flLastStepMs = 0.0f;
+		return;
 	}
+
+	float simDt = steps * PHYS_FIXED_DT;
+
+	UpdateBrushBodies( simDt );
+	UpdateCharacterBodies( simDt );
+
+	for( int i = 0; i < steps; i++ )
+	{
+		ApplyHeldControl( );
+		s_pPhysics->Update( PHYS_FIXED_DT, 1, s_pTemp, s_pJobs );
+	}
+
+	s_dAccumulator -= steps * PHYS_FIXED_DT;
 
 	// Do not let a long hitch turn into an unbounded catch-up loop.
-	if( steps == PHYS_MAX_SUBSTEPS && s_dAccumulator > PHYS_FIXED_DT )
+	if( s_dAccumulator > PHYS_FIXED_DT )
 		s_dAccumulator = 0.0;
 
-	if( steps > 0 )
-	{
-		JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
-
-		for( int i = 0; i < PHYS_MAX_BODIES; i++ )
-		{
-			JoltBodyState *state = &s_JoltBodies[i];
-			CPropSandbox *pProp = state->prop;
-
-			if( !s_BodyUsed[i] || !state->valid || !pProp )
-				continue;
-			if( !pProp->pev || !pProp->edict( ) || FBitSet( pProp->pev->flags, FL_KILLME ))
-				continue;
-
-			JPH::RVec3 position = bi.GetPosition( state->id );
-			JPH::Quat rotation = bi.GetRotation( state->id );
-			JPH::Vec3 offset = rotation * JPH::Vec3( state->centerOffset.x, state->centerOffset.y, state->centerOffset.z );
-			Vector origin = ToGold( JPH::Vec3( position.GetX( ) - offset.GetX( ),
-				position.GetY( ) - offset.GetY( ), position.GetZ( ) - offset.GetZ( )));
-
-			pProp->pev->origin = origin;
-			pProp->pev->angles = QuatToGoldAngles( rotation );
-			SET_ORIGIN( ENT( pProp->pev ), pProp->pev->origin );
-
-			if( state->frozen )
-			{
-				pProp->pev->velocity = g_vecZero;
-				pProp->pev->avelocity = g_vecZero;
-			}
-			else
-			{
-				pProp->pev->velocity = ToGold( bi.GetLinearVelocity( state->id ));
-				JPH::Vec3 angular = bi.GetAngularVelocity( state->id );
-				pProp->pev->avelocity = Vector( angular.GetX( ) * 57.29578f,
-					angular.GetY( ) * 57.29578f, angular.GetZ( ) * 57.29578f );
-			}
-		}
-	}
+	SyncPropBodies( );
 
 	s_flLastStepMs = (float)( Phys_NowMs( ) - startMs );
 	if( s_flLastStepMs < 0.0f )
@@ -915,6 +1714,11 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		state->prop = pProp;
 		state->valid = false;
 		state->frozen = false;
+		state->held = false;
+		state->hasMoveTarget = false;
+		state->hasRotationTarget = false;
+		state->spawnPosition = ToJoltR( Vector( pProp->pev->origin ));
+		state->recoveries = 0;
 		s_BodyUsed[i] = true;
 		s_iBodyCount++;
 		SBox_SetPropBody( pProp, body );
@@ -922,70 +1726,40 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		if( !Phys_IsEnabled( ) || !s_bJoltReady )
 			return body;
 
-		Vector mins = pProp->pev->mins;
-		Vector maxs = pProp->pev->maxs;
+		JPH::ShapeRefC shape = GetPropShape( pProp );
 
-		// Phys_CreatePropBody runs after UTIL_SetSize, so these should be real.
-		// If not, fall back to the model bbox and finally to a sane prop box.
-		if(( maxs.x <= mins.x || maxs.y <= mins.y || maxs.z <= mins.z ) &&
-		    ( pProp->m_vecMaxs.x > pProp->m_vecMins.x &&
-		      pProp->m_vecMaxs.y > pProp->m_vecMins.y &&
-		      pProp->m_vecMaxs.z > pProp->m_vecMins.z ))
+		if( !shape )
 		{
-			Phys_Print( "[phys] prop pev bbox is empty; using model bbox\n" );
-			mins = pProp->m_vecMins;
-			maxs = pProp->m_vecMaxs;
-		}
-		if( maxs.x <= mins.x || maxs.y <= mins.y || maxs.z <= mins.z )
-		{
-			Phys_Print( "[phys] prop bbox missing; using 32x32x32 unit fallback\n" );
-			mins = Vector( -16, -16, 0 );
-			maxs = Vector( 16, 16, 32 );
-		}
-
-		Vector half = ( maxs - mins ) * ( 0.5f * SBOX_UNITS_TO_METERS );
-		Vector center = ( maxs + mins ) * ( 0.5f * SBOX_UNITS_TO_METERS );
-		if( half.x < 0.05f ) half.x = 0.05f;
-		if( half.y < 0.05f ) half.y = 0.05f;
-		if( half.z < 0.05f ) half.z = 0.05f;
-		state->centerOffset = center;
-
-		JPH::BoxShapeSettings box( JPH::Vec3( half.x, half.y, half.z ), 0.0f );
-		JPH::ShapeSettings::ShapeResult boxResult = box.Create( );
-		if( boxResult.HasError( ))
-		{
-			Phys_Print( "[phys] box shape error: %s\n", boxResult.GetError( ).c_str( ));
+			Phys_Print( "[phys] no shape for %s\n",
+				pProp->m_iszModel ? STRING( pProp->m_iszModel ) : "?" );
 			return body;
 		}
 
-		JPH::Quat rotation = GoldAnglesToQuat( pProp->pev->angles );
-		JPH::Vec3 position = ToJolt( pProp->pev->origin ) + rotation * JPH::Vec3(
-			center.x, center.y, center.z );
-
-		{
-			static bool logged = false;
-			if( !logged )
-			{
-				logged = true;
-				Phys_Print( "[phys] prop bbox: mins=(%.1f %.1f %.1f) maxs=(%.1f %.1f %.1f) half=(%.2f %.2f %.2f) pos=(%.2f %.2f %.2f)\n",
-					mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z,
-					half.x, half.y, half.z, position.GetX( ), position.GetY( ), position.GetZ( ));
-			}
-		}
-
-		JPH::BodyCreationSettings settings( boxResult.Get( ).GetPtr( ), JPH::RVec3( position ), rotation,
+		JPH::Quat rotation = GoldAnglesToQuat( Vector( pProp->pev->angles ));
+		JPH::BodyCreationSettings settings( shape.GetPtr( ),
+			ToJoltR( Vector( pProp->pev->origin )), rotation,
 			JPH::EMotionType::Dynamic, SBoxLayers::MOVING );
+
 		settings.mAllowDynamicOrKinematic = true;
 		settings.mAllowSleeping = true;
 		settings.mFriction = 0.8f;
 		settings.mRestitution = 0.1f;
 		settings.mLinearDamping = 0.05f;
 		settings.mAngularDamping = 0.8f;
+		settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+		settings.mEnhancedInternalEdgeRemoval = true;
+		settings.mMaxLinearVelocity = 50.0f;
+		settings.mMaxAngularVelocity = 20.0f;
 
-		state->id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( settings, JPH::EActivation::Activate );
+		state->id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( settings,
+			JPH::EActivation::Activate );
 		state->valid = !state->id.IsInvalid( );
+
 		if( !state->valid )
-			Phys_Print( "[phys] failed to create body for %s\n", STRING( pProp->pev->classname ));
+		{
+			Phys_Print( "[phys] failed to create body for %s\n",
+				pProp->pev->classname ? STRING( pProp->pev->classname ) : "?" );
+		}
 
 		return body;
 	}
@@ -1000,6 +1774,7 @@ void Phys_DestroyPropBody( CPropSandbox *pProp )
 	if( !body )
 		return;
 
+	Phys_BreakConstraints( pProp );
 	SBox_SetPropBody( pProp, NULL );
 
 	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
@@ -1024,16 +1799,35 @@ void Phys_SetPropHeld( CPropSandbox *pProp, bool held )
 
 	PhysBody *body = SBox_GetPropBody( pProp );
 	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
 	if( !state || !state->valid )
 		return;
 
 	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
-	bi.SetGravityFactor( state->id, held ? 0.0f : 1.0f );
-	if( held && state->frozen )
+
+	state->held = held;
+
+	if( held )
 	{
-		bi.SetMotionType( state->id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate );
-		state->frozen = false;
+		if( state->frozen )
+		{
+			bi.SetMotionType( state->id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate );
+			state->frozen = false;
+		}
+
+		state->hasMoveTarget = false;
+		state->hasRotationTarget = false;
+		bi.SetLinearVelocity( state->id, JPH::Vec3::sZero( ));
+		bi.SetAngularVelocity( state->id, JPH::Vec3::sZero( ));
+		bi.SetGravityFactor( state->id, 0.0f );
 	}
+	else
+	{
+		state->hasMoveTarget = false;
+		state->hasRotationTarget = false;
+		bi.SetGravityFactor( state->id, 1.0f );
+	}
+
 	bi.ActivateBody( state->id );
 }
 
@@ -1044,51 +1838,81 @@ void Phys_SetPropFrozen( CPropSandbox *pProp, bool frozen )
 
 	PhysBody *body = SBox_GetPropBody( pProp );
 	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
 	if( !state || !state->valid )
 		return;
 
 	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	state->held = false;
+	state->hasMoveTarget = false;
+	state->hasRotationTarget = false;
+
 	if( frozen )
 	{
 		bi.SetLinearVelocity( state->id, JPH::Vec3::sZero( ));
 		bi.SetAngularVelocity( state->id, JPH::Vec3::sZero( ));
 		bi.SetGravityFactor( state->id, 0.0f );
 		bi.SetMotionType( state->id, JPH::EMotionType::Static, JPH::EActivation::DontActivate );
+		state->frozen = true;
 	}
 	else
 	{
 		bi.SetMotionType( state->id, JPH::EMotionType::Dynamic, JPH::EActivation::Activate );
 		bi.SetGravityFactor( state->id, 1.0f );
 		bi.ActivateBody( state->id );
+		state->frozen = false;
 	}
-	state->frozen = frozen;
 }
 
 bool Phys_MoveProp( CPropSandbox *pProp, const Vector &vecTarget, float flDeltaTime )
 {
+	(void)flDeltaTime;
+
 	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
 		return false;
 
 	PhysBody *body = SBox_GetPropBody( pProp );
 	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
-	if( !state || !state->valid )
+
+	if( !state || !state->valid || state->frozen )
 		return false;
 
-	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
-	JPH::Quat rotation = bi.GetRotation( state->id );
-	JPH::Vec3 offset = rotation * JPH::Vec3( state->centerOffset.x, state->centerOffset.y, state->centerOffset.z );
-	JPH::Vec3 target = ToJolt( vecTarget ) + offset;
-	JPH::Vec3 delta = target - bi.GetPosition( state->id );
-
-	float dt = flDeltaTime > 0.001f ? flDeltaTime : PHYS_FIXED_DT;
-	JPH::Vec3 velocity = delta * ( 8.0f / dt );
-	float speed = velocity.Length( );
-	if( speed > 15.0f )
-		velocity *= 15.0f / speed;
-
-	bi.SetLinearVelocity( state->id, velocity );
-	bi.ActivateBody( state->id );
+	state->hasMoveTarget = true;
+	state->moveTarget = ToJoltR( vecTarget );
+	ApplyLinearControl( state );
 	return true;
+}
+
+void Phys_RotatePropAxis( CPropSandbox *pProp, const Vector &vecAxis, float flAngleRadians )
+{
+	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
+		return;
+
+	PhysBody *body = SBox_GetPropBody( pProp );
+	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
+	if( !state || !state->valid || state->frozen )
+		return;
+
+	JPH::Vec3 axis = ToJoltDirection( vecAxis );
+	float lengthSq = axis.LengthSq( );
+
+	if( lengthSq < 1.0e-8f || fabsf( flAngleRadians ) < 1.0e-6f )
+		return;
+
+	axis *= 1.0f / sqrtf( lengthSq );
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	if( !state->hasRotationTarget )
+		state->rotationTarget = bi.GetRotation( state->id );
+
+	JPH::Quat delta = JPH::Quat::sRotation( axis, flAngleRadians );
+	state->rotationTarget = ( delta * state->rotationTarget ).Normalized( );
+	state->hasRotationTarget = true;
+
+	ApplyAngularControl( state );
 }
 
 bool Phys_RotateProp( CPropSandbox *pProp, float flPitchDelta, float flYawDelta )
@@ -1098,24 +1922,137 @@ bool Phys_RotateProp( CPropSandbox *pProp, float flPitchDelta, float flYawDelta 
 
 	PhysBody *body = SBox_GetPropBody( pProp );
 	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
-	if( !state || !state->valid )
+
+	if( !state || !state->valid || state->frozen )
 		return false;
 
 	const float d2r = 3.14159265f / 180.0f;
-	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
-	bi.SetAngularVelocity( state->id, JPH::Vec3( 0.0f,
-		flPitchDelta * d2r * 8.0f, flYawDelta * d2r * 8.0f ));
-	bi.ActivateBody( state->id );
+
+	if( fabsf( flPitchDelta ) < 0.001f && fabsf( flYawDelta ) < 0.001f )
+	{
+		state->hasRotationTarget = false;
+		s_pPhysics->GetBodyInterface( ).SetAngularVelocity( state->id, JPH::Vec3::sZero( ));
+		return true;
+	}
+
+	if( fabsf( flYawDelta ) >= 0.001f )
+		Phys_RotatePropAxis( pProp, Vector( 0, 0, 1 ), flYawDelta * d2r );
+	if( fabsf( flPitchDelta ) >= 0.001f )
+		Phys_RotatePropAxis( pProp, Vector( 0, 1, 0 ), flPitchDelta * d2r );
+
 	return true;
+}
+
+void Phys_ApplyImpulse( CPropSandbox *pProp, const Vector &vecImpulse, const Vector &vecPoint )
+{
+	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
+		return;
+
+	PhysBody *body = SBox_GetPropBody( pProp );
+	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
+	if( !state || !state->valid || state->frozen )
+		return;
+
+	float mass = 0.0f;
+
+	{
+		JPH::BodyLockRead lock( s_pPhysics->GetBodyLockInterface( ), state->id );
+
+		if( !lock.Succeeded( ))
+			return;
+
+		const JPH::Body &joltBody = lock.GetBody( );
+
+		if( joltBody.IsStatic( ))
+			return;
+
+		const JPH::MotionProperties *motion = joltBody.GetMotionProperties( );
+		float inverseMass = motion ? motion->GetInverseMassUnchecked( ) : 0.0f;
+
+		if( inverseMass <= 0.0f )
+			return;
+
+		mass = 1.0f / inverseMass;
+	}
+
+	JPH::Vec3 deltaVelocity = ToJolt( vecImpulse );
+	float speed = deltaVelocity.Length( );
+
+	if( speed > PHYS_IMPULSE_MAX_SPEED )
+		deltaVelocity *= PHYS_IMPULSE_MAX_SPEED / speed;
+
+	JPH::Vec3 impulse = deltaVelocity * mass;
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	if( vecPoint.Length( ) < 0.001f )
+		bi.AddImpulse( state->id, impulse );
+	else
+		bi.AddImpulse( state->id, impulse, ToJoltR( vecPoint ));
+
+	bi.ActivateBody( state->id );
 }
 
 int Phys_CreateWeld( CPropSandbox *pA, CPropSandbox *pB )
 {
-	if( !s_bWorldReady || !pA || !pB )
+	if( !s_bWorldReady || !s_bJoltReady || !pA || !pB || pA == pB )
 		return 0;
 
-	// Stage 2: create a Jolt fixed constraint between the two bodies.
-	return 0;
+	PhysBody *bodyA = SBox_GetPropBody( pA );
+	PhysBody *bodyB = SBox_GetPropBody( pB );
+	JoltBodyState *stateA = bodyA ? (JoltBodyState *)bodyA->impl : NULL;
+	JoltBodyState *stateB = bodyB ? (JoltBodyState *)bodyB->impl : NULL;
+
+	if( !stateA || !stateB || !stateA->valid || !stateB->valid ||
+	    stateA->frozen || stateB->frozen )
+		return 0;
+
+	int slot = -1;
+
+	for( int i = 0; i < PHYS_MAX_CONSTRAINTS; i++ )
+	{
+		if( !s_Constraints[i].used )
+		{
+			slot = i;
+			break;
+		}
+	}
+
+	if( slot < 0 )
+		return 0;
+
+	const JPH::BodyLockInterfaceNoLock &lockInterface =
+		s_pPhysics->GetBodyLockInterfaceNoLock( );
+	JPH::Body *joltA = lockInterface.TryGetBody( stateA->id );
+	JPH::Body *joltB = lockInterface.TryGetBody( stateB->id );
+
+	if( !joltA || !joltB )
+		return 0;
+
+	JPH::FixedConstraintSettings settings;
+	settings.mAutoDetectPoint = true;
+
+	JPH::TwoBodyConstraint *constraint = settings.Create( *joltA, *joltB );
+	if( !constraint )
+		return 0;
+
+	s_pPhysics->AddConstraint( constraint );
+
+	PhysConstraintState &entry = s_Constraints[slot];
+
+	entry.constraint = constraint;
+	constraint->Release( );
+	entry.bodyA = stateA->id;
+	entry.bodyB = stateB->id;
+	entry.propA = pA;
+	entry.propB = pB;
+	entry.id = s_iNextConstraintId++;
+	entry.used = true;
+
+	s_pPhysics->GetBodyInterface( ).ActivateBody( stateA->id );
+	s_pPhysics->GetBodyInterface( ).ActivateBody( stateB->id );
+
+	return entry.id;
 }
 
 void Phys_BreakConstraints( CPropSandbox *pProp )
@@ -1123,7 +2060,25 @@ void Phys_BreakConstraints( CPropSandbox *pProp )
 	if( !s_bWorldReady || !pProp )
 		return;
 
-	// Stage 2: iterate and remove every constraint attached to this body.
+	for( int i = 0; i < PHYS_MAX_CONSTRAINTS; i++ )
+	{
+		PhysConstraintState &entry = s_Constraints[i];
+
+		if( !entry.used )
+			continue;
+		if( entry.propA != pProp && entry.propB != pProp )
+			continue;
+
+		if( s_pPhysics && entry.constraint )
+			s_pPhysics->RemoveConstraint( entry.constraint.GetPtr( ));
+
+		entry.constraint = JPH::Ref<JPH::Constraint>( );
+		entry.bodyA = JPH::BodyID( );
+		entry.bodyB = JPH::BodyID( );
+		entry.propA = NULL;
+		entry.propB = NULL;
+		entry.used = false;
+	}
 }
 
 int Phys_GetBodyCount( void )

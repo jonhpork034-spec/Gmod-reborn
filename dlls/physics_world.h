@@ -1,11 +1,9 @@
 // Physics world abstraction for Sandbox.
 //
-// Stage 1: a stub that tracks one "body" per prop_sandbox. The real rigid
-// body simulation is still handled by GoldSrc (MOVETYPE_TOSS / MOVETYPE_FLY).
-//
-// Stage 2: replace the internals with Jolt Physics. Every Phys_* entry point
-// already has the final signature; CPropSandbox::OnPhysgun* methods are the
-// only places that may need to talk to bodies while a prop is manipulated.
+// Jolt Physics owns rigid-body simulation when sbox_physics=1. GoldSrc keeps
+// entity ownership, traces and gameplay logic; every Phys_* entry point is the
+// boundary between the two. Prop lifecycle notifications arrive through
+// sandbox_events.h so this file never depends on sandbox_system.cpp.
 
 #pragma once
 
@@ -44,6 +42,16 @@ void Phys_SetPropHeld( CPropSandbox *pProp, bool held );
 void Phys_SetPropFrozen( CPropSandbox *pProp, bool frozen );
 bool Phys_MoveProp( CPropSandbox *pProp, const Vector &vecTarget, float flDeltaTime );
 bool Phys_RotateProp( CPropSandbox *pProp, float flPitchDelta, float flYawDelta );
+
+// Rotate a held prop around an arbitrary world-space axis. The angle is in
+// radians; the physgun uses the player's right vector for pitch and world Z
+// for yaw so the control stays intuitive while the prop is tumbling.
+void Phys_RotatePropAxis( CPropSandbox *pProp, const Vector &vecAxis, float flAngleRadians );
+
+// Apply a damage/tool impulse. vecImpulse is the desired velocity change in
+// GoldSrc units per second (the backend scales it by the body mass) and
+// vecPoint is a world-space application point; pass g_vecZero for the COM.
+void Phys_ApplyImpulse( CPropSandbox *pProp, const Vector &vecImpulse, const Vector &vecPoint );
 
 // Constraints (Stage 2). Return non-zero constraint id on success.
 int Phys_CreateWeld( CPropSandbox *pA, CPropSandbox *pB );
