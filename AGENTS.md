@@ -29,6 +29,17 @@ cmake -S 3rdparty/JoltPhysics/Build -B 3rdparty/JoltPhysics/Build/Linux_Release 
 cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j$(nproc)
 ```
 
+LuaJIT 2.1 (GC64, FFI отключён на этапе компиляции) и sol2 лежат в
+`3rdparty/lua/` и собираются через CMake-драйвер:
+
+```sh
+tools/build_lua.sh
+```
+
+`tools/build.sh` вызывает его автоматически, если нет
+`3rdparty/lua/luajit/src/libluajit.a`. Нужен установленный `cmake` (или
+`CMAKE=/path/to/cmake`).
+
 ```sh
 cd ~/XASH/hlsdk-portable
 ./waf configure -8 -T release   # один раз (64-bit release)
@@ -59,6 +70,7 @@ Smoke-тест поднимает dedicated-сервер на `+map test +port 2
 ```sh
 python3 tools/test_sandbox.py
 python3 tools/test_sandbox.py --keep-log   # сохранить лог сервера
+python3 tools/test_lua.py                  # autorun / hooks / lua_reload / lua_run
 ```
 
 Скрипт выставляет `SBOX_TEST_MODE=1`; сервер после загрузки карты детерминированно
@@ -91,6 +103,11 @@ cd ~/XASH/game_build
 - `sandbox_events.h/.cpp` — шина событий `OnPropRemoved`, `OnPropFrozen`,
   `OnPlayerDisconnect`. `physics_world` подписывается на неё и не включает
   `sandbox_system.cpp`; UI/метрики получают состояние через сеть/команды.
+- `sandbox_lua.h/.cpp` — серверный LuaJIT 2.1 (GC64) + sol2: песочница
+  `sol::state`, автозагрузка `lua/autorun/`, хук-система, `ents.Create`/
+  `ents.SpawnProp`, безопасные handle-обёртки `entindex + serialnumber`.
+  `SBox_Lua_Start` вызывается из `SBox_WorldPrecache`, `SBox_Lua_Think` — из
+  `StartFrame`, `SBox_Lua_Shutdown` — из `ServerDeactivate`.
 - `physgun_controller.h/.cpp` — захват/перемещение/вращение/заморозка и всё
   состояние физгана. `weapon_physgun.cpp` — тонкая оболочка (< 200 строк):
   регистрация класса, модели/анимации, делегирование в контроллер.
@@ -137,6 +154,7 @@ cd ~/XASH/game_build
 | `sbox_debug` | 0 | dev-режим: разрешает `gmod_stress` и подробные логи |
 | `sbox_physics` | 1 | Jolt Physics (0 — GoldSrc-заглушка) |
 | `sbox_physics_debug` | 0 | диагностика Jolt: 1 — подробный `sbox_modelcheck`, 2 — без compound-форм |
+| `sbox_lua` | 1 | серверный Lua: 0 — не создавать состояние и не грузить autorun |
 | `sbox_test_mode` | 0 | headless-прогон selftest+stress (ставится `SBOX_TEST_MODE=1`) |
 
 Клиентский cvar: `sbox_metrics` (1 — показывать FPS/props/physics ms).
@@ -152,7 +170,39 @@ cd ~/XASH/game_build
 Серверные консольные команды: `sbox_stats` (props/npcs/free edicts/physics
 bodies/phys ms), `sbox_selftest` (детерминированный spawn → физган → undo →
 cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_modelcheck`
-(спавн всех прекешнутых моделей на полу и проверка зазора до пола).
+(спавн всех прекешнутых моделей на полу и проверка зазора до пола),
+`lua_reload` (пересоздать `sol::state` и заново прогрузить autorun) и
+`lua_run <код>` (выполнить Lua-код из консоли). В `lua_run` консоль Xash
+трактует `;` как разделитель команд; оберните сниппет в двойные кавычки,
+чтобы выполнить несколько инструкций:
+`lua_run "local v=Vector(1,2,3); print(v:Length())"`.
+
+## Серверный Lua
+
+- Автозагрузка: `lua/autorun/*.lua`, затем `lua/autorun/server/*.lua`
+  (относительно каталога мода, сортировка по пути).
+- `package.path` ограничен `<мод>/lua/?.lua;<мод>/lua/?/init.lua`.
+- Запрещены `ffi`, `io`, `debug`, `os.execute/remove/rename/exit` и прочие
+  файловые/процессные функции, `package.loadlib`, C-загрузчики модулей;
+  из `os` остаются только `time`/`clock`. `dofile`/`loadfile` удалены.
+- Значения: `Vector(x,y,z)`, `QAngle(pitch,yaw,roll)` с операторами
+  `+ - * / ==`, `tostring`; у `Vector` — `Length`, `Length2D`, `Normalize`,
+  `Dot`, `Cross`; у `QAngle` — `Forward`, `Right`, `Up`.
+- Сущности: `ents.Create(classname[, pos[, ang]])`,
+  `ents.SpawnProp(model, pos, ang)`. Проп должен быть в `spawnlist.txt`
+  (иначе `nil`). Методы: `IsValid`, `GetPos`, `SetPos`, `GetAngles`,
+  `SetAngles`, `GetVelocity`, `SetVelocity`, `ApplyForceCenter`, `SetModel`,
+  `Remove`, `GetIndex`, `GetClassname`, `IsPlayer`, `IsAlive`.
+- Хуки: `hook.Add(event, id, fn)`, `hook.Remove(event, id)`,
+  `hook.Run(event, ...)`, `hook.GetTable([event])`. Сервер вызывает
+  `Think` каждый кадр и `PlayerInitialSpawn(ply)` после `pPlayer->Spawn()`.
+- Ошибки в хуках ловятся через `pcall` и печатаются в серверную консоль;
+  одна упавшая функция не останавливает остальные.
+- `sbox.version`, `sbox.mapname`, `sbox.log(msg)`, `sbox.curtime()`,
+  `sbox.frametime()`, `sbox.maxentities()`; `print`/`Msg` перенаправлены в
+  серверный лог.
+- Handle сущности — только `(entindex, serialnumber)`, без `edict_t*` и
+  `JPH::Body*`; валидность перепроверяется на каждом вызове.
 
 ## Инварианты и подводные камни
 
@@ -190,8 +240,9 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
 - NPC в песочнице требуют `mp_allowmonsters 1`; менеджер выставляет это
   автоматически перед спавном NPC.
 - Клиент не должен принимать игровую логику; сервер авторитетен.
-- Геймплейные фичи (Toolgun-режимы, NPC-AI, транспорт, Lua) отложены до
-  стабилизации физики. Сначала — фундамент.
+- Геймплейные фичи (Toolgun-режимы, NPC-AI, транспорт) отложены до
+  стабилизации физики. Сначала — фундамент. Серверный Lua — исключение: он
+  уже введён как тонкий слой API над стабильными `ents`/`hook`/`Vector`.
 - Сборка должна оставаться без новых предупреждений в изменённых файлах.
 - Перед коммитом: `tools/build.sh` (сборка + smoke).
 

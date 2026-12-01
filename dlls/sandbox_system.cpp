@@ -18,6 +18,7 @@
 #include "sandbox_prop.h"
 #include "sandbox_events.h"
 #include "sandbox_model.h"
+#include "sandbox_lua.h"
 #include "physics_world.h"
 #include "skill.h"
 #include <math.h>
@@ -497,6 +498,10 @@ void SBox_WorldPrecache( void )
 
 	for( int i = 0; i < SBOX_NPC_COUNT; i++ )
 		UTIL_PrecacheOther( g_NPCs[i].classname );
+
+	// Lua autorun scripts are loaded after the prop list so ents.SpawnProp can
+	// resolve every model during map start.
+	SBox_Lua_Start( );
 }
 
 // ------------------------------------------------------------------ commands
@@ -570,6 +575,28 @@ static void SBox_SpawnProp( CBasePlayer *pPlayer, const char *model )
 
 	SBox_PushUndo( playerIdx, pProp );
 	SBox_Print( pPlayer->edict(), UTIL_VarArgs( "Spawned %s\n", entry->name ));
+}
+
+CPropSandbox *SBox_CreatePropByName( const char *model, const Vector &origin, const Vector &angles, int ownerIndex )
+{
+	SBoxModel *entry;
+
+	if( !model || !model[0] )
+		return NULL;
+
+	entry = SBox_FindModel( model );
+	if( !entry || entry->index <= 0 )
+		return NULL;
+
+	// Re-check the live precache table: map changes and failed downloads can
+	// invalidate a name that was valid during world precache.
+	if( g_engfuncs.pfnModelIndex( entry->name ) != entry->index )
+		return NULL;
+
+	if( !SBox_EdictsAvailable( ))
+		return NULL;
+
+	return CPropSandbox::CreateProp( entry, origin, angles, ownerIndex );
 }
 
 static void SBox_SpawnNPC( CBasePlayer *pPlayer, const char *cls )
@@ -1327,6 +1354,7 @@ void SBox_RegisterCVars( void )
 	CVAR_REGISTER( &sbox_maxnpcs );
 	CVAR_REGISTER( &sbox_spawndelay );
 	CVAR_REGISTER( &sbox_precache_limit );
+	SBox_Lua_RegisterCVars( );
 
 	// Headless CI hook: run selftest + stress once after map load.
 	if( getenv( "SBOX_TEST_MODE" ))
@@ -1342,6 +1370,7 @@ void SBox_RegisterServerCommands( void )
 	g_engfuncs.pfnAddServerCommand( "sbox_selftest", SBox_SelfTestCmd );
 	g_engfuncs.pfnAddServerCommand( "sbox_stress", SBox_ServerStressCmd );
 	g_engfuncs.pfnAddServerCommand( "sbox_modelcheck", SBox_ModelCheckCmd );
+	SBox_Lua_RegisterCommands( );
 }
 
 bool SBox_HandleClientCommand( edict_t *pEntity, const char *pcmd )

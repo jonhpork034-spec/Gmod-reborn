@@ -55,6 +55,11 @@ void Phys_RotatePropAxis( CPropSandbox *pProp, const Vector &vecAxis, float flAn
 // vecPoint is a world-space application point; pass g_vecZero for the COM.
 void Phys_ApplyImpulse( CPropSandbox *pProp, const Vector &vecImpulse, const Vector &vecPoint );
 
+// Scripting/teleport hooks. These update the authoritative Jolt transform and
+// wake the body; callers are still responsible for pProp->pev bookkeeping.
+void Phys_SetPropTransform( CPropSandbox *pProp, const Vector &origin, const Vector &angles );
+void Phys_SetPropVelocity( CPropSandbox *pProp, const Vector &velocity );
+
 // Constraints (Stage 2). Return non-zero constraint id on success.
 int Phys_CreateWeld( CPropSandbox *pA, CPropSandbox *pB );
 void Phys_BreakConstraints( CPropSandbox *pProp );

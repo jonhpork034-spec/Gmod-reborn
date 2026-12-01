@@ -2095,6 +2095,43 @@ void Phys_ApplyImpulse( CPropSandbox *pProp, const Vector &vecImpulse, const Vec
 	bi.ActivateBody( state->id );
 }
 
+void Phys_SetPropTransform( CPropSandbox *pProp, const Vector &origin, const Vector &angles )
+{
+	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
+		return;
+
+	PhysBody *body = SBox_GetPropBody( pProp );
+	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
+	if( !state || !state->valid )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+
+	state->hasMoveTarget = false;
+	state->hasRotationTarget = false;
+	state->spawnPosition = ToJoltR( origin );
+	state->boundsValid = false;
+	bi.SetPositionAndRotation( state->id, ToJoltR( origin ),
+		GoldAnglesToQuat( angles ), JPH::EActivation::Activate );
+}
+
+void Phys_SetPropVelocity( CPropSandbox *pProp, const Vector &velocity )
+{
+	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
+		return;
+
+	PhysBody *body = SBox_GetPropBody( pProp );
+	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
+	if( !state || !state->valid )
+		return;
+
+	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
+	bi.SetLinearVelocity( state->id, ToJolt( velocity ));
+	bi.ActivateBody( state->id );
+}
+
 int Phys_CreateWeld( CPropSandbox *pA, CPropSandbox *pB )
 {
 	if( !s_bWorldReady || !s_bJoltReady || !pA || !pB || pA == pB )

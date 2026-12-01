@@ -29,6 +29,9 @@ CMakeSettings.json
 CMakeFiles
 CMakeCache.txt
 Makefile
+# LuaJIT ships in-tree Makefiles required by the CMake driver.
+!3rdparty/lua/luajit/Makefile
+!3rdparty/lua/luajit/src/Makefile
 
 # Android Studio/Gradle
 .gradle/

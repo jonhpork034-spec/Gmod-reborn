@@ -39,6 +39,12 @@ fail()
 
 cd "$ROOT"
 
+# LuaJIT 2.1 (GC64, no FFI) + sol2. The waf link step needs the static library.
+if [ ! -f "$ROOT/3rdparty/lua/luajit/src/libluajit.a" ]; then
+	echo "==> build LuaJIT/sol2 dependencies"
+	"$ROOT/tools/build_lua.sh"
+fi
+
 # Configure once. Re-run configure manually if the toolchain changes.
 if [ ! -f .lock-waf_linux_build ]; then
 	echo "==> configure (64-bit release)"

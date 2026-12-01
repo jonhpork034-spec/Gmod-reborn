@@ -27,6 +27,7 @@ def build(bld):
 		'sandbox_prop.cpp',
 		'sandbox_events.cpp',
 		'sandbox_model.cpp',
+		'sandbox_lua.cpp',
 		'physgun_controller.cpp',
 		'weapon_physgun.cpp',
 		'physics_world.cpp',
@@ -71,6 +72,13 @@ def build(bld):
 			'-DINTERPROCEDURAL_OPTIMIZATION=OFF && '
 			'cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j$(nproc)')
 
+	lua_root = bld.path.parent.find_node('3rdparty/lua/luajit/src')
+	lua_lib = lua_root.find_resource('libluajit.a') if lua_root else None
+	sol2_include = bld.path.parent.find_node('3rdparty/lua/sol2/include')
+	if not lua_root or not lua_lib or not sol2_include:
+		bld.fatal('LuaJIT/sol2 is missing. Run: tools/build_lua.sh '
+			'(requires CMake, builds LuaJIT 2.1 with GC64 and no FFI)')
+
 	# These must match 3rdparty/JoltPhysics/Build/Linux_Release/CMakeCache.txt
 	# and CMakeFiles/Jolt.dir/flags.make, or Jolt's class layouts/ODR break.
 	sandbox_defines = list(defines) + [
@@ -84,6 +92,10 @@ def build(bld):
 		'JPH_USE_SSE4_2',
 		'JPH_USE_TZCNT',
 		'NDEBUG',
+		'LUAJIT_ENABLE_GC64',
+		'SOL_NO_EXCEPTIONS',
+		'SOL_NO_RTTI',
+		'SOL_LUAJIT_FFI_DISABLED',
 	]
 	sandbox_cxxflags = [
 		'-std=c++17',
@@ -100,7 +112,8 @@ def build(bld):
 		source   = sandbox_files,
 		target   = 'sandbox_core',
 		features = 'cxx',
-		includes = includes + ['../3rdparty/JoltPhysics'],
+		includes = includes + ['../3rdparty/JoltPhysics', '../3rdparty/lua/luajit/src',
+			'../3rdparty/lua/sol2/include'],
 		defines  = sandbox_defines,
 		use      = 'vcs_info',
 	)
@@ -128,8 +141,8 @@ def build(bld):
 		includes = includes,
 		defines  = defines,
 		use      = 'vcs_info sandbox_core',
-		lib      = ['Jolt', 'pthread'],
-		libpath  = [jolt_build.abspath()],
+		lib      = ['Jolt', 'luajit', 'pthread', 'dl', 'm'],
+		libpath  = [jolt_build.abspath(), lua_root.abspath()],
 		install_path = install_path,
 		idx = bld.get_taskgen_count()
 	)

@@ -29,6 +29,7 @@
 #include "saverestore.h"
 #include "player.h"
 #include "sandbox_system.h"
+#include "sandbox_lua.h"
 #include "physics_world.h"
 #include "spectator.h"
 #include "client.h"
@@ -201,6 +202,9 @@ void ClientPutInServer( edict_t *pEntity )
 
 	// Allocate a CBasePlayer for pev, and call spawn
 	pPlayer->Spawn();
+
+	// Let server-side Lua react after the player entity is fully spawned.
+	SBox_Lua_PlayerInitialSpawn( pPlayer );
 
 	// Reset interpolation during first frame
 	pPlayer->pev->effects |= EF_NOINTERP;
@@ -722,6 +726,7 @@ void ServerDeactivate( void )
 	g_serveractive = 0;
 
 	// Peform any shutdown operations here...
+	SBox_Lua_Shutdown( );
 	Phys_ShutdownWorld( );
 }
 
@@ -820,6 +825,7 @@ void StartFrame( void )
 
 	Phys_Step( gpGlobals->frametime );
 	SBox_UpdateClientStats( );
+	SBox_Lua_Think( );
 
 	if( g_fGameOver )
 		return;
