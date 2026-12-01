@@ -311,7 +311,9 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	// Retry from eye height at the same horizontal position.
 	if( tr.fStartSolid )
 	{
-		vecSrc.z = pPlayer->GetGunPosition( ).z;
+		// Aim point is inside geometry (usually a wall). Fall back to the
+		// floor under the player instead of refusing to spawn anything.
+		vecSrc = pPlayer->GetGunPosition( );
 		vecFloor = vecSrc - Vector( 0, 0, 4096 );
 		UTIL_TraceLine( vecSrc, vecFloor, ignore_monsters, pPlayer->edict(), &tr );
 	}
