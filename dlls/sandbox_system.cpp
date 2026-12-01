@@ -300,12 +300,21 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 
 	UTIL_MakeVectors( pPlayer->pev->v_angle );
 	vecSrc = pPlayer->GetGunPosition( ) + gpGlobals->v_forward * 64.0f;
-	vecFloor = vecSrc - Vector( 0, 0, 128 );
+	vecFloor = vecSrc - Vector( 0, 0, 4096 );
 
 	// Point trace: vecEndPos is the actual surface. A hull trace would
 	// return the hull origin (hull 1 is the crouched player, mins.z = -18),
 	// which used to place props ~19 units above the floor.
 	UTIL_TraceLine( vecSrc, vecFloor, ignore_monsters, pPlayer->edict(), &tr );
+
+	// Looking steeply down can put the forward point under the floor.
+	// Retry from eye height at the same horizontal position.
+	if( tr.fStartSolid )
+	{
+		vecSrc.z = pPlayer->GetGunPosition( ).z;
+		vecFloor = vecSrc - Vector( 0, 0, 4096 );
+		UTIL_TraceLine( vecSrc, vecFloor, ignore_monsters, pPlayer->edict(), &tr );
+	}
 
 	if( tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f )
 		return false;
@@ -315,8 +324,9 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	if( fabs( out.x ) > limit || fabs( out.y ) > limit || out.z < -4096.0f || out.z > 8192.0f )
 		return false;
 
-	// Clearance check with the crouched hull's bottom sitting at out.
-	Vector hullOrigin = out + Vector( 0, 0, 18 );
+	// Clearance check with the crouched hull's bottom one unit above the
+	// floor. Exactly on the surface makes the engine report fStartSolid.
+	Vector hullOrigin = out + Vector( 0, 0, 19 );
 	UTIL_TraceHull( hullOrigin, hullOrigin, ignore_monsters, 1, pPlayer->edict(), &tr );
 	if( tr.fStartSolid || tr.fAllSolid )
 		return false;
