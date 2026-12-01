@@ -156,6 +156,7 @@ static void Cmd_Reload( void ) { gHUD.m_SpawnMenu.Reload( ); }
 int CHudSpawnMenu::Init( void )
 {
 	m_bOpen = false;
+	m_bRawLook = false;
 	m_bListLoaded = false;
 	m_iPropCount = 0;
 	m_iTab = TAB_PROPS;
@@ -451,6 +452,7 @@ void CHudSpawnMenu::Open( void )
 		return;
 
 	m_bOpen = true;
+	m_bRawLook = false;
 	m_List.scroll = 0;
 	m_flCursorX = ScreenWidth * 0.5f;
 	m_flCursorY = ScreenHeight * 0.5f;
@@ -623,6 +625,32 @@ bool CHudSpawnMenu::HandleKey( int down, int keynum, const char *binding )
 	return false;
 }
 
+void CHudSpawnMenu::OnRawLook( float relyaw, float relpitch )
+{
+	if( !m_bOpen )
+		return;
+
+	// IN_ClientLookEvent receives yaw/pitch already multiplied by m_yaw /
+	// m_pitch, but before sensitivity and acceleration are applied. Recover
+	// mouse counts so the cursor is independent of both.
+	float yawScale = ( m_yaw && fabsf( m_yaw->value ) > 0.0001f ) ? m_yaw->value : 0.022f;
+	float pitchScale = ( m_pitch && fabsf( m_pitch->value ) > 0.0001f ) ? m_pitch->value : 0.022f;
+
+	float scale = ScreenHeight / 1080.0f;
+	if( scale < 0.65f ) scale = 0.65f;
+	if( scale > 2.0f ) scale = 2.0f;
+
+	m_flCursorX += ( -relyaw / yawScale ) * scale;
+	m_flCursorY += ( relpitch / pitchScale ) * scale;
+
+	if( m_flCursorX < 0.0f ) m_flCursorX = 0.0f;
+	if( m_flCursorY < 0.0f ) m_flCursorY = 0.0f;
+	if( m_flCursorX > ScreenWidth - 1 ) m_flCursorX = ScreenWidth - 1;
+	if( m_flCursorY > ScreenHeight - 1 ) m_flCursorY = ScreenHeight - 1;
+
+	m_bRawLook = true;
+}
+
 void CHudSpawnMenu::BlockInput( struct usercmd_s *cmd )
 {
 	float cur[3];
@@ -630,35 +658,31 @@ void CHudSpawnMenu::BlockInput( struct usercmd_s *cmd )
 	if( !m_bOpen || !cmd )
 		return;
 
-	// The engine captures the mouse and feeds it into the view angles. Use
-	// that delta to drive a virtual cursor, then snap the view back.
-	gEngfuncs.GetViewAngles( cur );
+	if( !m_bRawLook )
+	{
+		// Fallback for backends that don't deliver IN_ClientLookEvent.
+		// Xash3D FWGS uses the raw path above.
+		gEngfuncs.GetViewAngles( cur );
 
-	// Engine input (xash3d input.c):
-	//   yaw   -= m_yaw   * mouse_x
-	//   pitch += m_pitch * mouse_y
-	// Recover raw mouse units by dividing by the cvars, so the cursor always
-	// follows the physical mouse: right -> right, down -> down. Dividing by
-	// m_pitch also keeps the Y axis correct when the player inverted the mouse.
-	float yawScale = ( m_yaw && fabsf( m_yaw->value ) > 0.0001f ) ? m_yaw->value : 0.022f;
-	float pitchScale = ( m_pitch && fabsf( m_pitch->value ) > 0.0001f ) ? m_pitch->value : 0.022f;
+		float yawScale = ( m_yaw && fabsf( m_yaw->value ) > 0.0001f ) ? m_yaw->value : 0.022f;
+		float pitchScale = ( m_pitch && fabsf( m_pitch->value ) > 0.0001f ) ? m_pitch->value : 0.022f;
 
-	float dyaw = cur[1] - m_flOpenAngles[1];
-	if( dyaw > 180.0f ) dyaw -= 360.0f;
-	if( dyaw < -180.0f ) dyaw += 360.0f;
+		float dyaw = cur[1] - m_flOpenAngles[1];
+		if( dyaw > 180.0f ) dyaw -= 360.0f;
+		if( dyaw < -180.0f ) dyaw += 360.0f;
 
-	float dpitch = cur[0] - m_flOpenAngles[0];
-	if( dpitch > 180.0f ) dpitch -= 360.0f;
-	if( dpitch < -180.0f ) dpitch += 360.0f;
+		float dpitch = cur[0] - m_flOpenAngles[0];
+		if( dpitch > 180.0f ) dpitch -= 360.0f;
+		if( dpitch < -180.0f ) dpitch += 360.0f;
 
-	// 0.65 px per raw mouse unit at the default 0.022 scale.
-	m_flCursorX += ( -dyaw / yawScale ) * 0.65f;
-	m_flCursorY += ( dpitch / pitchScale ) * 0.65f;
+		m_flCursorX += ( -dyaw / yawScale ) * 0.65f;
+		m_flCursorY += ( dpitch / pitchScale ) * 0.65f;
 
-	if( m_flCursorX < 0.0f ) m_flCursorX = 0.0f;
-	if( m_flCursorY < 0.0f ) m_flCursorY = 0.0f;
-	if( m_flCursorX > ScreenWidth - 1 ) m_flCursorX = ScreenWidth - 1;
-	if( m_flCursorY > ScreenHeight - 1 ) m_flCursorY = ScreenHeight - 1;
+		if( m_flCursorX < 0.0f ) m_flCursorX = 0.0f;
+		if( m_flCursorY < 0.0f ) m_flCursorY = 0.0f;
+		if( m_flCursorX > ScreenWidth - 1 ) m_flCursorX = ScreenWidth - 1;
+		if( m_flCursorY > ScreenHeight - 1 ) m_flCursorY = ScreenHeight - 1;
+	}
 
 	gEngfuncs.SetViewAngles( m_flOpenAngles );
 	cmd->viewangles[0] = m_flOpenAngles[0];

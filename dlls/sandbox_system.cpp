@@ -19,6 +19,7 @@
 #include "sandbox_events.h"
 #include "sandbox_model.h"
 #include "physics_world.h"
+#include "skill.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -947,6 +948,10 @@ static void SBox_SelfTestCmd( void )
 		props[i] = NULL;
 
 	SBox_PrintStats( "selftest-before" );
+
+	// Missing skill.cfg leaves every sk_* cvar at zero: medkits heal 0,
+	// weapons deal 0 damage and monsters spawn with 0 health.
+	SBox_SelfCheck( gSkillData.healthkitCapacity > 0.0f, "skill.cfg loaded", checks, failures );
 
 	if( g_iModelCount <= 0 )
 	{

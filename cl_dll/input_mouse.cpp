@@ -23,6 +23,14 @@ extern "C"  void DLLEXPORT IN_ClientMoveEvent( float forwardmove, float sidemove
 
 extern "C" void DLLEXPORT IN_ClientLookEvent( float relyaw, float relpitch )
 {
+	// While the spawn menu is open the view is frozen; route the raw look
+	// delta (before sensitivity/acceleration) into the virtual cursor.
+	if( gHUD.m_SpawnMenu.IsOpen( ))
+	{
+		gHUD.m_SpawnMenu.OnRawLook( relyaw, relpitch );
+		return;
+	}
+
 	currentInput->IN_ClientLookEvent(relyaw, relpitch);
 }
 

@@ -565,12 +565,12 @@ private:
 	float m_flFpsSmooth;
 
 	void DrawMetrics( void );
-	void DrawCard( int x, int y, int w, int h, int ar, int ag, int ab );
+	void DrawPanel( int x, int y, int w, int h, int ar, int ag, int ab );
 	void DrawBigNumber( int x, int y, int w, int h, int value, int r, int g, int b, int a );
 	void DrawSegment( int x, int y, int w, int h, int digit, int r, int g, int b, int a );
-	void DrawLabel( int x, int y, const char *text, int r, int g, int b );
 	void DrawCrosshair( void );
-	void DrawSlots( void );
+	void DrawStatus( int health, int armor );
+	void DrawAmmo( void );
 };
 
 //
@@ -588,6 +588,7 @@ public:
 	bool IsOpen( void ) const { return m_bOpen; }
 	bool HandleKey( int down, int keynum, const char *binding );
 	void BlockInput( struct usercmd_s *cmd );
+	void OnRawLook( float relyaw, float relpitch );
 	void Toggle( void ) { if( m_bOpen ) Close(); else Open(); }
 	void Reload( void );
 
@@ -610,6 +611,7 @@ private:
 	bool m_bListLoaded;
 
 	bool m_bOpen;
+	bool m_bRawLook;
 	int m_iTab;
 	int m_iScroll;
 	float m_flOpenAngles[3];

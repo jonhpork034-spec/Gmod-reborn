@@ -60,6 +60,12 @@ mkdir -p "$GAME_DIR/dlls" "$GAME_DIR/cl_dlls"
 install -m 755 "$SERVER_SO" "$GAME_DIR/dlls/hl_amd64.so"
 install -m 755 "$CLIENT_SO" "$GAME_DIR/cl_dlls/client_amd64.so"
 
+# Game balance (health kits, weapons, monsters). Without this file every
+# sk_* cvar stays at its zero default and e.g. medkits heal 0 health.
+if [ -f "$ROOT/game/skill.cfg" ]; then
+	install -m 644 "$ROOT/game/skill.cfg" "$GAME_DIR/skill.cfg"
+fi
+
 if [ "$SMOKE" -eq 0 ]; then
 	echo "==> smoke test skipped"
 	exit 0

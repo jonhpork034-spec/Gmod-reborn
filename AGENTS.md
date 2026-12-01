@@ -39,6 +39,9 @@ cd ~/XASH/hlsdk-portable
 
 - `build/dlls/hl_amd64.so` → `game_build/sandbox/dlls/hl_amd64.so`
 - `build/cl_dll/client_amd64.so` → `game_build/sandbox/cl_dlls/client_amd64.so`
+- `game/skill.cfg` → `game_build/sandbox/skill.cfg` (штатный баланс
+  `sk_healthkit*`, урона оружия и здоровья монстров; без него все `sk_*`
+  остаются нулевыми).
 
 Единая команда сборки, деплоя и smoke-теста:
 
@@ -112,10 +115,10 @@ cd ~/XASH/game_build
 - `ui/` — переиспользуемые виджеты: `CUiContext` (масштабирование от
   разрешения), `CUiPanel`, `CUiList`, `CUiButton`. Новые экраны собирать из
   них, а не рисовать примитивы напрямую.
-- `hud_modern.cpp` + `CHudModern` — минималистичный HUD (здоровье, броня,
-  патроны, слоты оружия, прицел) и компактные метрики FPS/props/physics ms
-  в правом верхнем углу. Метрики управляются клиентским cvar `sbox_metrics`
-  (по умолчанию 1) и приходят серверным сообщением `SboxStats`.
+- `hud_modern.cpp` + `CHudModern` — компактный HUD: здоровье/броня в
+  нижнем левом углу, оружие/патроны — в правом, без верхней полосы слотов.
+  Метрики FPS/props/physics ms включаются клиентским cvar `sbox_metrics`
+  (по умолчанию 0) и приходят серверным сообщением `SboxStats`.
   Штатные `CHudHealth`/`CHudAmmo::Draw` отключены.
 - `input.cpp` — роутинг ввода: Q-меню перехватывает клавиши, колесо мыши
   управляет дистанцией физгана, при `E`+ЛКМ камера фиксируется для вращения.

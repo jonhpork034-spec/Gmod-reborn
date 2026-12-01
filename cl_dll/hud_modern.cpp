@@ -1,4 +1,8 @@
-// Modern minimalist HUD drawn directly with the engine's 2D primitives.
+// Compact modern HUD drawn with the engine's 2D primitives.
+//
+// Layout is intentionally small: health/armor in the bottom-left corner and
+// weapon/ammo in the bottom-right. Metrics are opt-in via sbox_metrics.
+
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -46,6 +50,13 @@ static void ModernHealthColor( int health, int &r, int &g, int &b )
 	}
 }
 
+static int ModernClamp( int value, int low, int high )
+{
+	if( value < low ) return low;
+	if( value > high ) return high;
+	return value;
+}
+
 // 7-segment digit. Segment bits: a=1, b=2, c=4, d=8, e=16, f=32, g=64.
 static const int g_ModernSegments[10] =
 {
@@ -72,7 +83,7 @@ int CHudModern::Init( void )
 	m_iSboxBodies = 0;
 	m_flSboxPhysMs = 0.0f;
 	m_flFpsSmooth = 0.0f;
-	m_pCvarMetrics = gEngfuncs.pfnRegisterVariable( "sbox_metrics", "1", 0 );
+	m_pCvarMetrics = gEngfuncs.pfnRegisterVariable( "sbox_metrics", "0", 0 );
 	m_iFlags = HUD_ACTIVE;
 
 	// The modern HUD draws its own crosshair.
@@ -120,28 +131,22 @@ void CHudModern::DrawMetrics( void )
 	if( !m_pCvarMetrics || m_pCvarMetrics->value <= 0.0f )
 		return;
 
-	float s = ScreenHeight / 1080.0f;
-	if( s < 0.55f ) s = 0.55f;
-	if( s > 2.0f ) s = 2.0f;
-
 	char line[160];
 	snprintf( line, sizeof( line ), "FPS %3d   PROPS %3d   NPC %2d   PHYS %.2f ms",
 		(int)( m_flFpsSmooth + 0.5f ), m_iSboxProps, m_iSboxNPCs, m_flSboxPhysMs );
 
-	int w = 0, h = 0;
-	GetConsoleStringSize( line, &w, &h );
-
-	int margin = (int)( 18 * s );
-	int pad = (int)( 7 * s );
-	int x = ScreenWidth - margin - w - pad * 2;
-	int y = margin + pad;
+	int w = gUi.TextWidth( line );
+	int h = gUi.TextHeight( line );
+	int margin = gUi.Px( 18 );
+	int x = ScreenWidth - margin - w;
+	int y = margin;
 
 	if( x < 0 )
 		x = 0;
 
-	gEngfuncs.pfnFillRGBABlend( x, y - pad, w + pad * 2, h + pad * 2, 8, 10, 14, 185 );
-	gEngfuncs.pfnFillRGBABlend( x, y - pad, w + pad * 2, 1, 255, 255, 255, 22 );
-	DrawLabel( x + pad, y, line, 180, 210, 190 );
+	gUi.Fill( x - gUi.Px( 6 ), y - gUi.Px( 4 ),
+		w + gUi.Px( 12 ), h + gUi.Px( 8 ), 8, 10, 14, 175 );
+	gUi.Text( x, y, line, 175, 205, 190 );
 }
 
 void CHudModern::DrawSegment( int x, int y, int w, int h, int digit,
@@ -172,43 +177,24 @@ void CHudModern::DrawBigNumber( int x, int y, int w, int h, int value,
 	snprintf( buf, sizeof( buf ), "%d", value < 0 ? 0 : value );
 	int n = (int)strlen( buf );
 	int gap = Q_max( 2, w / 6 );
-	int start = x + ( n > 0 ? 0 : 0 );
 
 	for( int i = 0; i < n; i++ )
 	{
 		int digit = buf[i] - '0';
-		int dx = start + i * ( w + gap );
-		// soft drop shadow
-		DrawSegment( dx + Q_max( 1, w / 14 ), y + Q_max( 1, w / 14 ),
-			w, h, digit, 0, 0, 0, 110 );
+		int dx = x + i * ( w + gap );
+
+		// Keep digits readable on bright backgrounds without a bulky shadow.
+		DrawSegment( dx + 1, y + 1, w, h, digit, 0, 0, 0, 90 );
 		DrawSegment( dx, y, w, h, digit, r, g, b, a );
 	}
 }
 
-void CHudModern::DrawCard( int x, int y, int w, int h, int ar, int ag, int ab )
+void CHudModern::DrawPanel( int x, int y, int w, int h, int ar, int ag, int ab )
 {
-	// soft shadow
-	gEngfuncs.pfnFillRGBABlend( x + 5, y + 5, w, h, 0, 0, 0, 110 );
-	// body
-	gEngfuncs.pfnFillRGBABlend( x, y, w, h, 12, 15, 20, 205 );
-	// subtle top highlight and border
-	gEngfuncs.pfnFillRGBABlend( x, y, w, 1, 255, 255, 255, 18 );
+	gEngfuncs.pfnFillRGBABlend( x, y, w, h, 10, 13, 18, 195 );
+	gEngfuncs.pfnFillRGBABlend( x, y, w, 1, 255, 255, 255, 14 );
 	gEngfuncs.pfnFillRGBABlend( x, y + h - 1, w, 1, 0, 0, 0, 140 );
-	gEngfuncs.pfnFillRGBABlend( x, y, 1, h, 255, 255, 255, 12 );
-	gEngfuncs.pfnFillRGBABlend( x + w - 1, y, 1, h, 0, 0, 0, 120 );
-	// accent stripe + soft glow
-	FillRGBA( x, y + 8, 4, h - 16, ar, ag, ab, 255 );
-	gEngfuncs.pfnFillRGBABlend( x + 4, y + 8, 3, h - 16, ar, ag, ab, 70 );
-}
-
-void CHudModern::DrawLabel( int x, int y, const char *text, int r, int g, int b )
-{
-	int xpos = x;
-	for( const char *p = text; *p; p++ )
-	{
-		xpos += gEngfuncs.pfnDrawCharacter( xpos, y, (unsigned char)*p, r, g, b );
-		xpos += 1;
-	}
+	FillRGBA( x, y, 3, h, ar, ag, ab, 220 );
 }
 
 void CHudModern::DrawCrosshair( void )
@@ -216,82 +202,113 @@ void CHudModern::DrawCrosshair( void )
 	if( gHUD.m_fPlayerDead || gEngfuncs.IsSpectateOnly( ))
 		return;
 
-	float s = ScreenHeight / 1080.0f;
-	if( s < 0.55f ) s = 0.55f;
-	if( s > 2.0f ) s = 2.0f;
-
 	int cx = ScreenWidth / 2;
 	int cy = ScreenHeight / 2;
-	int gap = Q_max( 3, (int)( 5.0f * s ));
-	int len = Q_max( 4, (int)( 10.0f * s ));
-	int th = Q_max( 1, (int)( 2.0f * s ));
-	int dot = Q_max( 2, (int)( 2.0f * s ));
+	int gap = gUi.Px( 5 );
+	int len = gUi.Px( 10 );
+	int th = Q_max( 1, gUi.Px( 2 ));
+	int dot = Q_max( 2, gUi.Px( 2 ));
 
 	int r = 230, g = 245, b = 235, a = 225;
 
-	// shadow
-	FillRGBA( cx - gap - len + 1, cy - th / 2 + 1, len, th, 0, 0, 0, 100 );
-	FillRGBA( cx + gap + 1, cy - th / 2 + 1, len, th, 0, 0, 0, 100 );
-	FillRGBA( cx - th / 2 + 1, cy - gap - len + 1, th, len, 0, 0, 0, 100 );
-	FillRGBA( cx - th / 2 + 1, cy + gap + 1, th, len, 0, 0, 0, 100 );
-
-	// cross
 	FillRGBA( cx - gap - len, cy - th / 2, len, th, r, g, b, a );
 	FillRGBA( cx + gap, cy - th / 2, len, th, r, g, b, a );
 	FillRGBA( cx - th / 2, cy - gap - len, th, len, r, g, b, a );
 	FillRGBA( cx - th / 2, cy + gap, th, len, r, g, b, a );
-
-	// center dot
 	FillRGBA( cx - dot / 2, cy - dot / 2, dot, dot, r, g, b, 255 );
 }
 
-void CHudModern::DrawSlots( void )
+void CHudModern::DrawStatus( int health, int armor )
 {
-	float s = ScreenHeight / 1080.0f;
-	if( s < 0.55f ) s = 0.55f;
-	if( s > 2.0f ) s = 2.0f;
+	int margin = gUi.Px( 20 );
+	int panelW = gUi.Px( 230 );
+	int panelH = gUi.Px( 66 );
+	int x = margin;
+	int y = ScreenHeight - margin - panelH;
+	int pad = gUi.Px( 12 );
 
-	int slotW = (int)( 48 * s );
-	int slotH = (int)( 32 * s );
-	int gap = (int)( 6 * s );
-	int total = 5 * slotW + 4 * gap;
-	int x0 = ScreenWidth / 2 - total / 2;
-	int y0 = (int)( 12 * s );
-	int cur = gHUD.m_Ammo.GetWeaponSlot();
+	int hr, hg, hb;
+	ModernHealthColor( health, hr, hg, hb );
 
-	for( int i = 0; i < 5; i++ )
+	DrawPanel( x, y, panelW, panelH, hr, hg, hb );
+
+	gUi.Text( x + pad, y + gUi.Px( 7 ), "HEALTH", 150, 160, 175 );
+
+	int numW = gUi.Px( 14 );
+	int numH = gUi.Px( 25 );
+	int gap = gUi.Px( 4 );
+	DrawBigNumber( x + pad, y + gUi.Px( 19 ), numW, numH, health, hr, hg, hb, 255 );
+
+	if( armor > 0 )
 	{
-		int x = x0 + i * ( slotW + gap );
-		bool active = ( i == cur );
+		int armorW = ModernDigitWidth( armor, numW, gap );
+		int ax = x + panelW - pad - armorW;
 
-		gEngfuncs.pfnFillRGBABlend( x, y0, slotW, slotH,
-			active ? 36 : 12, active ? 40 : 15, active ? 50 : 20,
-			active ? 225 : 170 );
+		gUi.Text( ax, y + gUi.Px( 7 ), "ARMOR", 120, 160, 205 );
+		DrawBigNumber( ax, y + gUi.Px( 19 ), numW, numH, armor, 90, 170, 245, 255 );
+	}
 
-		if( active )
-		{
-			FillRGBA( x, y0, slotW, 2, 245, 170, 60, 255 );
-			FillRGBA( x, y0 + slotH - 2, slotW, 2, 245, 170, 60, 160 );
-			gEngfuncs.pfnFillRGBABlend( x, y0, 2, slotH, 245, 170, 60, 180 );
-			gEngfuncs.pfnFillRGBABlend( x + slotW - 2, y0, 2, slotH, 245, 170, 60, 180 );
-		}
-		else
-		{
-			gEngfuncs.pfnFillRGBABlend( x, y0, slotW, 1, 255, 255, 255, 12 );
-		}
+	int bx = x + pad;
+	int bw = panelW - pad * 2;
+	int bh = gUi.Px( 4 );
+	int by = y + panelH - gUi.Px( 12 );
 
-		int dw = (int)( 12 * s );
-		int dh = (int)( 18 * s );
-		int textW = ModernDigitWidth( i + 1, dw, Q_max( 2, dw / 6 ));
-		int tx = x + ( slotW - textW ) / 2;
-		int ty = y0 + ( slotH - dh ) / 2;
-		DrawBigNumber( tx, ty, dw, dh, i + 1,
-			active ? 255 : 150, active ? 220 : 160, active ? 150 : 175, 255 );
+	gUi.Fill( bx, by, bw, bh, 34, 40, 48, 210 );
+	int fill = (int)( bw * ( Q_min( 100.0f, Q_max( 0.0f, m_flHealthBar )) / 100.0f ));
+	FillRGBA( bx, by, fill, bh, hr, hg, hb, 240 );
+
+	if( armor > 0 )
+	{
+		int aby = by + gUi.Px( 6 );
+		gUi.Fill( bx, aby, bw, gUi.Px( 3 ), 34, 40, 48, 210 );
+		int afill = (int)( bw * ( Q_min( 100.0f, Q_max( 0.0f, m_flArmorBar )) / 100.0f ));
+		FillRGBA( bx, aby, afill, gUi.Px( 3 ), 70, 150, 240, 235 );
+	}
+}
+
+void CHudModern::DrawAmmo( void )
+{
+	int margin = gUi.Px( 20 );
+	int panelW = gUi.Px( 250 );
+	int panelH = gUi.Px( 66 );
+	int x = ScreenWidth - margin - panelW;
+	int y = ScreenHeight - margin - panelH;
+	int pad = gUi.Px( 12 );
+
+	DrawPanel( x, y, panelW, panelH, 245, 170, 60 );
+
+	WEAPON *pw = gHUD.m_Ammo.GetCurrentWeapon( );
+	const char *wname = ModernWeaponName( pw ? pw->szName : NULL );
+	gUi.Text( x + pad, y + gUi.Px( 7 ), wname, 230, 200, 150 );
+
+	int clip = gHUD.m_Ammo.GetClip( );
+	int reserve = gHUD.m_Ammo.GetReserveAmmo( );
+
+	if( clip >= 0 )
+	{
+		int numW = gUi.Px( 16 );
+		int numH = gUi.Px( 30 );
+		int gap = gUi.Px( 4 );
+		int digitsW = ModernDigitWidth( clip, numW, gap );
+		int cx = x + panelW - pad - digitsW;
+
+		DrawBigNumber( cx, y + gUi.Px( 20 ), numW, numH, clip, 245, 190, 90, 255 );
+
+		char res[32];
+		snprintf( res, sizeof( res ), "/ %d", reserve );
+		int rx = cx - gUi.Px( 4 ) - gUi.TextWidth( res );
+		gUi.Text( rx, y + gUi.Px( 34 ), res, 165, 155, 140 );
+	}
+	else
+	{
+		gUi.Text( x + pad, y + gUi.Px( 32 ), "MELEE", 245, 190, 90 );
 	}
 }
 
 int CHudModern::Draw( float flTime )
 {
+	(void)flTime;
+
 	if( gHUD.m_iHideHUDDisplay & HIDEHUD_ALL )
 		return 1;
 
@@ -299,17 +316,10 @@ int CHudModern::Draw( float flTime )
 	wrect_t nullrc = { 0, 0, 0, 0 };
 	SetCrosshair( 0, nullrc, 0, 0, 0 );
 
-	float s = ScreenHeight / 1080.0f;
-	if( s < 0.55f ) s = 0.55f;
-	if( s > 2.0f ) s = 2.0f;
+	gUi.Update( );
 
-	int margin = (int)( 24 * s );
-	int cardW = (int)( 252 * s );
-	int cardH = (int)( 92 * s );
-	int bottom = (int)( 56 * s );
-
-	int health = gHUD.m_Health.m_iHealth;
-	int armor = gHUD.m_Battery.GetArmor();
+	int health = ModernClamp( gHUD.m_Health.m_iHealth, 0, 999 );
+	int armor = ModernClamp( gHUD.m_Battery.GetArmor( ), 0, 999 );
 
 	float dt = (float)gHUD.m_flTimeDelta;
 	if( dt < 0.0f ) dt = 0.0f;
@@ -330,89 +340,10 @@ int CHudModern::Draw( float flTime )
 	m_iLastHealth = health;
 	m_iLastArmor = armor;
 
-	int baseY = ScreenHeight - bottom - cardH;
-	int hr, hg, hb;
-	ModernHealthColor( health, hr, hg, hb );
-
-	// ---------------- HEALTH ----------------
-	int hx = margin;
-	DrawCard( hx, baseY, cardW, cardH, hr, hg, hb );
-	DrawLabel( hx + 16, baseY + 12, "HEALTH", 170, 180, 195 );
-
-	int numW = (int)( 22 * s );
-	int numH = (int)( 46 * s );
-	int numGap = (int)( 4 * s );
-	int numDigitsW = ModernDigitWidth( Q_max( 0, health ), numW, numGap );
-	int numX = hx + cardW - 18 - numDigitsW;
-	int numY = baseY + 24;
-	DrawBigNumber( numX, numY, numW, numH, Q_max( 0, health ), hr, hg, hb, 255 );
-
-	int barX = hx + 16;
-	int barY = baseY + cardH - 17;
-	int barW = cardW - 32;
-	int barH = Q_max( 3, (int)( 6 * s ));
-	gEngfuncs.pfnFillRGBABlend( barX, barY, barW, barH, 38, 44, 52, 220 );
-	int fillW = (int)( barW * ( Q_min( 100.0f, Q_max( 0.0f, m_flHealthBar )) / 100.0f ));
-	FillRGBA( barX, barY, fillW, barH, hr, hg, hb, 255 );
-	gEngfuncs.pfnFillRGBABlend( barX, barY, fillW, 1, 255, 255, 255, 70 );
-
-	// ---------------- ARMOR ----------------
-	if( armor > 0 )
-	{
-		int ax = hx + cardW + (int)( 12 * s );
-		DrawCard( ax, baseY, cardW, cardH, 70, 150, 240 );
-		DrawLabel( ax + 16, baseY + 12, "SUIT / ARMOR", 170, 180, 195 );
-
-		int aW = ModernDigitWidth( armor, numW, numGap );
-		DrawBigNumber( ax + cardW - 18 - aW, numY, numW, numH, armor, 90, 170, 245, 255 );
-
-		int abX = ax + 16;
-		int abY = baseY + cardH - 17;
-		int abW = cardW - 32;
-		gEngfuncs.pfnFillRGBABlend( abX, abY, abW, barH, 38, 44, 52, 220 );
-		int afill = (int)( abW * ( Q_min( 100.0f, Q_max( 0.0f, m_flArmorBar )) / 100.0f ));
-		FillRGBA( abX, abY, afill, barH, 70, 150, 240, 255 );
-		gEngfuncs.pfnFillRGBABlend( abX, abY, afill, 1, 255, 255, 255, 70 );
-	}
-
-	// ---------------- AMMO ----------------
-	int aw = (int)( 300 * s );
-	int ax = ScreenWidth - margin - aw;
-	int ay = baseY;
-	DrawCard( ax, ay, aw, cardH, 245, 170, 60 );
-
-	WEAPON *pw = gHUD.m_Ammo.GetCurrentWeapon();
-	const char *wname = ModernWeaponName( pw ? pw->szName : NULL );
-	DrawLabel( ax + 16, ay + 12, wname, 230, 200, 150 );
-
-	int clip = gHUD.m_Ammo.GetClip();
-	int reserve = gHUD.m_Ammo.GetReserveAmmo();
-
-	if( clip >= 0 )
-	{
-		int cW = (int)( 22 * s );
-		int cH = (int)( 46 * s );
-		int cGap = (int)( 4 * s );
-		int cDigitsW = ModernDigitWidth( clip, cW, cGap );
-		int cX = ax + aw - 18 - cDigitsW;
-		int cY = ay + 24;
-		DrawBigNumber( cX, cY, cW, cH, clip, 245, 190, 90, 255 );
-
-		char res[32];
-		snprintf( res, sizeof( res ), "/ %d", reserve );
-		int lw = 0, lh = 0;
-		GetConsoleStringSize( res, &lw, &lh );
-		DrawLabel( ax + aw - 18 - lw, ay + cardH - 22, res, 175, 165, 145 );
-	}
-	else
-	{
-		DrawLabel( ax + 16, ay + 42, "MELEE", 245, 190, 90 );
-	}
-
-	// ---------------- CROSSHAIR / SLOTS ----------------
-	DrawCrosshair();
-	DrawSlots();
-	DrawMetrics();
+	DrawStatus( health, armor );
+	DrawAmmo( );
+	DrawCrosshair( );
+	DrawMetrics( );
 
 	return 1;
 }
