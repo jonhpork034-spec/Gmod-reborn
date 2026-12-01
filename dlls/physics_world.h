@@ -24,6 +24,7 @@ struct PhysBody
 };
 
 extern cvar_t sbox_physics;
+extern cvar_t sbox_physics_debug;
 
 // World lifecycle.
 void Phys_InitWorld( void );
@@ -32,6 +33,7 @@ void Phys_Step( float dt );
 
 bool Phys_IsEnabled( void );
 bool Phys_PropIsStatic( CPropSandbox *pProp );
+bool Phys_PropIsSleeping( CPropSandbox *pProp );
 
 // Per-prop bodies.
 PhysBody *Phys_CreatePropBody( CPropSandbox *pProp );

@@ -34,6 +34,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/MutableCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Constraints/Constraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
@@ -55,7 +56,7 @@
 #define PHYS_MAX_BRUSH_BODIES	128
 #define PHYS_MAX_CONSTRAINTS	256
 #define PHYS_MAX_EDICTS		2048
-#define PHYS_MAX_PROP_SHAPES	192
+#define PHYS_MAX_PROP_SHAPES	256
 
 #define PHYS_POSITION_GAIN	20.0f
 #define PHYS_MAX_LINEAR_SPEED	12.0f
@@ -144,6 +145,7 @@ struct JoltBodyState
 	bool		held;
 	bool		hasMoveTarget;
 	bool		hasRotationTarget;
+	bool		boundsValid;
 };
 
 struct BrushBodyState
@@ -176,11 +178,13 @@ struct PhysConstraintState
 struct PropShapeCacheEntry
 {
 	char			name[64];
+	int			body;
 	JPH::ShapeRefC		shape;
 	bool			used;
 };
 
 cvar_t sbox_physics = { "sbox_physics", "1", FCVAR_ARCHIVE };
+cvar_t sbox_physics_debug = { "sbox_physics_debug", "0", 0 };
 
 static bool	s_bWorldReady = false;
 static bool	s_bJoltReady = false;
@@ -351,6 +355,7 @@ static void DestroyJoltBody( JoltBodyState *state )
 	state->held = false;
 	state->hasMoveTarget = false;
 	state->hasRotationTarget = false;
+	state->boundsValid = false;
 	state->prop = NULL;
 }
 
@@ -360,6 +365,7 @@ static void ClearPropShapeCache( void )
 	{
 		s_PropShapes[i].shape = JPH::ShapeRefC( );
 		s_PropShapes[i].used = false;
+		s_PropShapes[i].body = 0;
 		s_PropShapes[i].name[0] = 0;
 	}
 
@@ -400,7 +406,8 @@ static bool InitJolt( void )
 
 	JPH::PhysicsSettings settings = s_pPhysics->GetPhysicsSettings( );
 	settings.mNumVelocitySteps = 10;
-	settings.mNumPositionSteps = 3;
+	settings.mNumPositionSteps = 6;
+	settings.mBaumgarte = 0.3f;
 	settings.mPenetrationSlop = 0.01f;
 	settings.mSpeculativeContactDistance = 0.01f;
 	s_pPhysics->SetPhysicsSettings( settings );
@@ -1249,30 +1256,76 @@ static bool Phys_StringEqualI( const char *a, const char *b )
 	return *a == 0 && *b == 0;
 }
 
+static JPH::ShapeRefC CreateHullFromVertices( const Vector *vertices, int count )
+{
+	if( !vertices || count < 4 )
+		return JPH::ShapeRefC( );
+
+	std::vector<JPH::Vec3> points;
+
+	points.reserve( (size_t)count );
+
+	for( int i = 0; i < count; i++ )
+		points.push_back( ToJolt( vertices[i] ));
+
+	JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.005f );
+	hull.mHullTolerance = 0.001f;
+
+	JPH::ShapeSettings::ShapeResult result = hull.Create( );
+
+	if( result.HasError( ))
+		return JPH::ShapeRefC( );
+
+	return result.Get( );
+}
+
 static JPH::ShapeRefC CreatePropShape( CPropSandbox *pProp )
 {
 	const char *name = ( pProp && pProp->m_iszModel ) ? STRING( pProp->m_iszModel ) : NULL;
-	const SBoxModelGeometry *geometry = SBox_GetModelGeometry( name );
+	int body = ( pProp && pProp->pev ) ? pProp->pev->body : 0;
+	const SBoxModelGeometry *geometry = SBox_GetModelGeometry( name, body );
+
+	// Multi-mesh models are split into convex pieces to keep concavities
+	// (legs, shelves, frames) out of a single giant hull. Debug level 2
+	// disables this for A/B comparison with the single-hull path.
+	if( geometry && geometry->valid && geometry->meshCount > 1 &&
+	    sbox_physics_debug.value < 2.0f )
+	{
+		JPH::MutableCompoundShapeSettings compound;
+		int parts = 0;
+
+		for( int m = 0; m < geometry->meshCount; m++ )
+		{
+			JPH::ShapeRefC part = CreateHullFromVertices(
+				geometry->meshPoints[m], geometry->meshPointCounts[m] );
+
+			if( !part )
+				continue;
+
+			compound.AddShape( JPH::Vec3::sZero( ), JPH::Quat::sIdentity( ), part.GetPtr( ));
+			parts++;
+		}
+
+		if( parts > 0 )
+		{
+			JPH::ShapeSettings::ShapeResult result = compound.Create( );
+
+			if( !result.HasError( ))
+				return result.Get( );
+
+			Phys_Print( "[phys] compound failed for %s: %s\n", name ? name : "?",
+				result.GetError( ).c_str( ));
+		}
+	}
 
 	if( geometry && geometry->valid && geometry->pointCount >= 4 )
 	{
-		std::vector<JPH::Vec3> points;
+		JPH::ShapeRefC hull = CreateHullFromVertices( geometry->points, geometry->pointCount );
 
-		points.reserve( (size_t)geometry->pointCount );
+		if( hull )
+			return hull;
 
-		for( int i = 0; i < geometry->pointCount; i++ )
-			points.push_back( ToJolt( geometry->points[i] ));
-
-		JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.005f );
-		hull.mHullTolerance = 0.001f;
-
-		JPH::ShapeSettings::ShapeResult result = hull.Create( );
-
-		if( !result.HasError( ))
-			return result.Get( );
-
-		Phys_Print( "[phys] hull failed for %s: %s\n", name ? name : "?",
-			result.GetError( ).c_str( ));
+		Phys_Print( "[phys] hull failed for %s\n", name ? name : "?" );
 	}
 
 	Vector mins, maxs;
@@ -1329,12 +1382,14 @@ static JPH::ShapeRefC CreatePropShape( CPropSandbox *pProp )
 static JPH::ShapeRefC GetPropShape( CPropSandbox *pProp )
 {
 	const char *name = ( pProp && pProp->m_iszModel ) ? STRING( pProp->m_iszModel ) : NULL;
+	int body = ( pProp && pProp->pev ) ? pProp->pev->body : 0;
 
 	if( name && name[0] )
 	{
 		for( int i = 0; i < s_iPropShapeCount; i++ )
 		{
-			if( s_PropShapes[i].used && Phys_StringEqualI( s_PropShapes[i].name, name ))
+			if( s_PropShapes[i].used && s_PropShapes[i].body == body &&
+			    Phys_StringEqualI( s_PropShapes[i].name, name ))
 				return s_PropShapes[i].shape;
 		}
 	}
@@ -1354,6 +1409,7 @@ static JPH::ShapeRefC GetPropShape( CPropSandbox *pProp )
 	PropShapeCacheEntry &entry = s_PropShapes[s_iPropShapeCount];
 
 	entry.used = true;
+	entry.body = body;
 	snprintf( entry.name, sizeof( entry.name ), "%s", name ? name : "" );
 	entry.shape = CreatePropShape( pProp );
 	s_iPropShapeCount++;
@@ -1471,23 +1527,28 @@ static void SyncPropBodies( void )
 			state->recoveries = 0;
 		}
 
-		if( !bi.IsActive( state->id ))
-			continue;
-
 		JPH::Quat rotation = bi.GetRotation( state->id );
 		Vector origin = ToGoldR( position );
 		Vector angles = QuatToGoldAngles( rotation );
 
-		if( fabsf( origin.x - pProp->pev->origin.x ) < 0.001f &&
-		    fabsf( origin.y - pProp->pev->origin.y ) < 0.001f &&
-		    fabsf( origin.z - pProp->pev->origin.z ) < 0.001f &&
-		    fabsf( angles.x - pProp->pev->angles.x ) < 0.001f &&
-		    fabsf( angles.y - pProp->pev->angles.y ) < 0.001f &&
-		    fabsf( angles.z - pProp->pev->angles.z ) < 0.001f )
+		bool changed =
+			fabsf( origin.x - pProp->pev->origin.x ) >= 0.001f ||
+			fabsf( origin.y - pProp->pev->origin.y ) >= 0.001f ||
+			fabsf( origin.z - pProp->pev->origin.z ) >= 0.001f ||
+			fabsf( angles.x - pProp->pev->angles.x ) >= 0.001f ||
+			fabsf( angles.y - pProp->pev->angles.y ) >= 0.001f ||
+			fabsf( angles.z - pProp->pev->angles.z ) >= 0.001f;
+
+		// Sleeping bodies still need one final bounds sync, even if their
+		// transform no longer changes between frames.
+		if( !changed && state->boundsValid )
 			continue;
 
-		pProp->pev->origin = origin;
-		pProp->pev->angles = angles;
+		if( changed )
+		{
+			pProp->pev->origin = origin;
+			pProp->pev->angles = angles;
+		}
 
 		{
 			JPH::BodyLockRead lock( s_pPhysics->GetBodyLockInterface( ), state->id );
@@ -1500,10 +1561,12 @@ static void SyncPropBodies( void )
 
 				pProp->pev->mins = worldMin - origin;
 				pProp->pev->maxs = worldMax - origin;
+				state->boundsValid = true;
 			}
 		}
 
-		SET_ORIGIN( ENT( pProp->pev ), pProp->pev->origin );
+		if( changed )
+			SET_ORIGIN( ENT( pProp->pev ), pProp->pev->origin );
 
 		if( state->frozen )
 		{
@@ -1557,6 +1620,20 @@ bool Phys_PropIsStatic( CPropSandbox *pProp )
 	PhysBody *body = SBox_GetPropBody( pProp );
 	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
 	return state && state->valid && state->frozen;
+}
+
+bool Phys_PropIsSleeping( CPropSandbox *pProp )
+{
+	if( !pProp || !s_pPhysics )
+		return false;
+
+	PhysBody *body = SBox_GetPropBody( pProp );
+	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
+
+	if( !state || !state->valid )
+		return false;
+
+	return !s_pPhysics->GetBodyInterface( ).IsActive( state->id );
 }
 
 void Phys_InitWorld( void )
@@ -1741,6 +1818,7 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		state->held = false;
 		state->hasMoveTarget = false;
 		state->hasRotationTarget = false;
+		state->boundsValid = false;
 		state->spawnPosition = ToJoltR( Vector( pProp->pev->origin ));
 		state->recoveries = 0;
 		s_BodyUsed[i] = true;

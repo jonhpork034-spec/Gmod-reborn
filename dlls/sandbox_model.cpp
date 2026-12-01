@@ -14,9 +14,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 #include <vector>
 
-#define SBOX_MODEL_CACHE_SIZE	192
+#define SBOX_MODEL_CACHE_SIZE	256
 #define SBOX_MODEL_MAX_COORD	100000.0f
 
 // ABI-compatible prefix of the GoldSrc studio header (engine/studio.h).
@@ -103,24 +104,47 @@ struct SBoxBoneWeight
 	int8_t	bone[4];
 };
 
+struct SBoxStudioMesh
+{
+	int32_t	numtris;
+	int32_t	triindex;
+	int32_t	skinref;
+	int32_t	numnorms;
+	int32_t	unused;
+};
+
+struct SBoxStudioTriVert
+{
+	int16_t	vertindex;
+	int16_t	normindex;
+	int16_t	s;
+	int16_t	t;
+};
+
 static_assert( sizeof( SBoxStudioHeader ) == 244, "studiohdr_t layout" );
 static_assert( sizeof( SBoxStudioBodyPart ) == 76, "studiobodyparts_t layout" );
 static_assert( sizeof( SBoxStudioModel ) == 112, "studiomodel_t layout" );
 static_assert( sizeof( SBoxStudioBone ) == 112, "mstudiobone_t layout" );
 static_assert( sizeof( SBoxBoneWeight ) == 8, "mstudioboneweight_t layout" );
+static_assert( sizeof( SBoxStudioMesh ) == 20, "mstudiomesh_t layout" );
+static_assert( sizeof( SBoxStudioTriVert ) == 8, "mstudiotrivert_t layout" );
 
 struct SBoxModelCacheEntry
 {
 	char			name[64];
+	int			body;
 	SBoxModelGeometry	geometry;
 	std::vector<Vector>	points;
+	std::vector<std::vector<Vector>> meshes;
+	std::vector<const Vector *> meshPointers;
+	std::vector<int>	meshPointCounts;
 	bool			used;
 };
 
 static SBoxModelCacheEntry s_Cache[SBOX_MODEL_CACHE_SIZE];
 static int s_iCacheCount = 0;
 static SBoxModelGeometry s_DefaultGeometry = {
-	Vector( -16, -16, 0 ), Vector( 16, 16, 32 ), NULL, 0, false
+	Vector( -16, -16, 0 ), Vector( 16, 16, 32 ), NULL, 0, NULL, NULL, 0, false
 };
 
 static bool SBox_ModelNameEqual( const char *a, const char *b )
@@ -232,12 +256,18 @@ static void SBox_MatrixVector( const float m[3][3], const float *v, float *out )
 	out[2] = m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2];
 }
 
-static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &geometry,
-	std::vector<Vector> &points )
+static void SBox_ParseGeometry( const byte *data, int len, int body,
+	SBoxModelGeometry &geometry, std::vector<Vector> &points,
+	std::vector<std::vector<Vector>> &meshes,
+	std::vector<const Vector *> &meshPointers,
+	std::vector<int> &meshPointCounts )
 {
 	geometry = s_DefaultGeometry;
 	geometry.points = NULL;
 	geometry.pointCount = 0;
+	geometry.meshPoints = NULL;
+	geometry.meshPointCounts = NULL;
+	geometry.meshCount = 0;
 
 	if( !data || len < (int)sizeof( SBoxStudioHeader ) || memcmp( data, "IDST", 4 ) != 0 )
 		return;
@@ -250,6 +280,9 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 	bool haveHeaderBounds = SBox_HeaderBounds( hdr, headerMins, headerMaxs );
 
 	points.clear( );
+	meshes.clear( );
+	meshPointers.clear( );
+	meshPointCounts.clear( );
 
 	float boneRot[128][3][3];
 	float bonePos[128][3];
@@ -301,6 +334,8 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 		for( int bp = 0; bp < hdr->numbodyparts; bp++ )
 		{
 			const SBoxStudioBodyPart &part = parts[bp];
+			int modelCount;
+			int modelIndex;
 
 			if( part.nummodels <= 0 || part.modelindex < 0 )
 				continue;
@@ -309,99 +344,196 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 
 			const SBoxStudioModel *models = (const SBoxStudioModel *)( data + part.modelindex );
 
-			for( int m = 0; m < part.nummodels; m++ )
+			// Same selection rule as the renderer:
+			// index = (entity body / bodypart base) % nummodels.
+			modelCount = part.nummodels;
+			modelIndex = 0;
+			if( modelCount > 1 )
 			{
-				const SBoxStudioModel &model = models[m];
+				int base = part.base > 0 ? part.base : 1;
+				modelIndex = ( body / base ) % modelCount;
+				if( modelIndex < 0 )
+					modelIndex += modelCount;
+			}
+			if( modelIndex < 0 || modelIndex >= modelCount )
+				modelIndex = 0;
 
-				if( model.numverts <= 0 || model.vertindex < 0 )
+			const SBoxStudioModel &model = models[modelIndex];
+
+			if( model.numverts <= 0 || model.vertindex < 0 )
+				continue;
+			if( !SBox_RangeOk( model.vertindex, model.numverts, 3 * (int)sizeof( float ), len ))
+				continue;
+
+			const float *verts = (const float *)( data + model.vertindex );
+			bool haveVertexBones = haveBones &&
+				SBox_RangeOk( model.vertinfoindex, model.numverts, 1, len );
+			bool haveBlend = haveBones &&
+				SBox_RangeOk( model.blendvertinfoindex, model.numverts, sizeof( SBoxBoneWeight ), len );
+			std::vector<Vector> modelVerts;
+
+			modelVerts.reserve( (size_t)model.numverts );
+
+			for( int v = 0; v < model.numverts; v++ )
+			{
+				float x = verts[v * 3 + 0];
+				float y = verts[v * 3 + 1];
+				float z = verts[v * 3 + 2];
+
+				if( !( x == x ) || !( y == y ) || !( z == z ))
 					continue;
-				if( !SBox_RangeOk( model.vertindex, model.numverts, 3 * (int)sizeof( float ), len ))
+				if( fabsf( x ) > SBOX_MODEL_MAX_COORD ||
+				    fabsf( y ) > SBOX_MODEL_MAX_COORD ||
+				    fabsf( z ) > SBOX_MODEL_MAX_COORD )
 					continue;
 
-				const float *verts = (const float *)( data + model.vertindex );
-				bool haveVertexBones = haveBones &&
-					SBox_RangeOk( model.vertinfoindex, model.numverts, 1, len );
-				bool haveBlend = haveBones &&
-					SBox_RangeOk( model.blendvertinfoindex, model.numverts, sizeof( SBoxBoneWeight ), len );
-
-				for( int v = 0; v < model.numverts; v++ )
+				if( haveBones )
 				{
-					float x = verts[v * 3 + 0];
-					float y = verts[v * 3 + 1];
-					float z = verts[v * 3 + 2];
+					float local[3] = { x, y, z };
+					float rotated[3];
+					bool transformed = false;
 
-					if( !( x == x ) || !( y == y ) || !( z == z ))
-						continue;
-					if( fabsf( x ) > SBOX_MODEL_MAX_COORD ||
-					    fabsf( y ) > SBOX_MODEL_MAX_COORD ||
-					    fabsf( z ) > SBOX_MODEL_MAX_COORD )
-						continue;
-
-					if( haveBones )
+					// Skinned models: blend up to four bone influences.
+					if( haveBlend )
 					{
-						float local[3] = { x, y, z };
-						float rotated[3];
-						bool transformed = false;
+						const SBoxBoneWeight *weights =
+							(const SBoxBoneWeight *)( data + model.blendvertinfoindex );
+						float sum = 0.0f;
+						float tx = 0.0f, ty = 0.0f, tz = 0.0f;
 
-						// Skinned models: blend up to four bone influences.
-						if( haveBlend )
+						for( int k = 0; k < 4; k++ )
 						{
-							const SBoxBoneWeight *weights =
-								(const SBoxBoneWeight *)( data + model.blendvertinfoindex );
-							float sum = 0.0f;
-							float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+							int weight = weights[v].weight[k];
+							int bone = weights[v].bone[k];
 
-							for( int k = 0; k < 4; k++ )
-							{
-								int weight = weights[v].weight[k];
-								int bone = weights[v].bone[k];
-
-								if( weight <= 0 || bone < 0 || bone >= boneCount )
-									continue;
-
-								SBox_MatrixVector( boneRot[bone], local, rotated );
-								tx += ( rotated[0] + bonePos[bone][0] ) * (float)weight;
-								ty += ( rotated[1] + bonePos[bone][1] ) * (float)weight;
-								tz += ( rotated[2] + bonePos[bone][2] ) * (float)weight;
-								sum += (float)weight;
-							}
-
-							if( sum > 0.0f )
-							{
-								x = tx / sum;
-								y = ty / sum;
-								z = tz / sum;
-								transformed = true;
-							}
-						}
-
-						if( !transformed )
-						{
-							int bone = 0;
-
-							if( haveVertexBones )
-								bone = (int)((const uint8_t *)data)[model.vertinfoindex + v];
-							if( bone < 0 || bone >= boneCount )
-								bone = 0;
+							if( weight <= 0 || bone < 0 || bone >= boneCount )
+								continue;
 
 							SBox_MatrixVector( boneRot[bone], local, rotated );
-							x = rotated[0] + bonePos[bone][0];
-							y = rotated[1] + bonePos[bone][1];
-							z = rotated[2] + bonePos[bone][2];
+							tx += ( rotated[0] + bonePos[bone][0] ) * (float)weight;
+							ty += ( rotated[1] + bonePos[bone][1] ) * (float)weight;
+							tz += ( rotated[2] + bonePos[bone][2] ) * (float)weight;
+							sum += (float)weight;
+						}
+
+						if( sum > 0.0f )
+						{
+							x = tx / sum;
+							y = ty / sum;
+							z = tz / sum;
+							transformed = true;
 						}
 					}
 
-					if( !( x == x ) || !( y == y ) || !( z == z ))
+					if( !transformed )
+					{
+						int bone = 0;
+
+						if( haveVertexBones )
+							bone = (int)((const uint8_t *)data)[model.vertinfoindex + v];
+						if( bone < 0 || bone >= boneCount )
+							bone = 0;
+
+						SBox_MatrixVector( boneRot[bone], local, rotated );
+						x = rotated[0] + bonePos[bone][0];
+						y = rotated[1] + bonePos[bone][1];
+						z = rotated[2] + bonePos[bone][2];
+					}
+				}
+
+				if( !( x == x ) || !( y == y ) || !( z == z ))
+					continue;
+				if( fabsf( x ) > SBOX_MODEL_MAX_COORD ||
+				    fabsf( y ) > SBOX_MODEL_MAX_COORD ||
+				    fabsf( z ) > SBOX_MODEL_MAX_COORD )
+					continue;
+
+				modelVerts.push_back( Vector( x, y, z ));
+			}
+
+			if( modelVerts.empty( ))
+				continue;
+
+			// Split into per-mesh convex pieces when the model has meshes.
+			// This preserves concavities between parts instead of filling
+			// them with one giant hull.
+			bool builtMesh = false;
+
+			if( model.nummesh > 0 && model.meshindex >= 0 &&
+			    SBox_RangeOk( model.meshindex, model.nummesh, sizeof( SBoxStudioMesh ), len ))
+			{
+				const SBoxStudioMesh *meshList = (const SBoxStudioMesh *)( data + model.meshindex );
+
+				for( int m = 0; m < model.nummesh; m++ )
+				{
+					const SBoxStudioMesh &mesh = meshList[m];
+					std::vector<int> indices;
+					std::vector<Vector> meshVerts;
+
+					if( mesh.numtris <= 0 || mesh.triindex < 0 )
 						continue;
-					if( fabsf( x ) > SBOX_MODEL_MAX_COORD ||
-					    fabsf( y ) > SBOX_MODEL_MAX_COORD ||
-					    fabsf( z ) > SBOX_MODEL_MAX_COORD )
+					if( !SBox_RangeOk( mesh.triindex, mesh.numtris * 3, sizeof( SBoxStudioTriVert ), len ))
 						continue;
 
-					points.push_back( Vector( x, y, z ));
+					const SBoxStudioTriVert *tris =
+						(const SBoxStudioTriVert *)( data + mesh.triindex );
+
+					indices.reserve( (size_t)mesh.numtris * 3 );
+
+					for( int t = 0; t < mesh.numtris; t++ )
+					{
+						for( int k = 0; k < 3; k++ )
+						{
+							int index = tris[t * 3 + k].vertindex;
+							if( index >= 0 && index < (int)modelVerts.size( ))
+								indices.push_back( index );
+						}
+					}
+
+					if( indices.empty( ))
+						continue;
+
+					std::sort( indices.begin( ), indices.end( ));
+					indices.erase( std::unique( indices.begin( ), indices.end( )), indices.end( ));
+
+					meshVerts.reserve( indices.size( ));
+					for( size_t i = 0; i < indices.size( ); i++ )
+						meshVerts.push_back( modelVerts[(size_t)indices[i]] );
+
+					if( meshVerts.size( ) >= 4 )
+					{
+						meshes.push_back( std::move( meshVerts ));
+						builtMesh = true;
+					}
 				}
 			}
+
+			if( !builtMesh )
+				meshes.push_back( std::move( modelVerts ));
 		}
+	}
+
+	for( size_t m = 0; m < meshes.size( ); m++ )
+	{
+		const std::vector<Vector> &mesh = meshes[m];
+
+		points.insert( points.end( ), mesh.begin( ), mesh.end( ));
+	}
+
+	if( !meshes.empty( ))
+	{
+		meshPointers.reserve( meshes.size( ));
+		meshPointCounts.reserve( meshes.size( ));
+
+		for( size_t m = 0; m < meshes.size( ); m++ )
+		{
+			meshPointers.push_back( meshes[m].empty( ) ? NULL : meshes[m].data( ));
+			meshPointCounts.push_back( (int)meshes[m].size( ));
+		}
+
+		geometry.meshPoints = meshPointers.data( );
+		geometry.meshPointCounts = meshPointCounts.data( );
+		geometry.meshCount = (int)meshes.size( );
 	}
 
 	if( !points.empty( ))
@@ -436,14 +568,15 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 	geometry.pointCount = (int)points.size( );
 }
 
-const SBoxModelGeometry *SBox_GetModelGeometry( const char *modelName )
+const SBoxModelGeometry *SBox_GetModelGeometry( const char *modelName, int body )
 {
 	if( !modelName || !modelName[0] )
 		return &s_DefaultGeometry;
 
 	for( int i = 0; i < s_iCacheCount; i++ )
 	{
-		if( s_Cache[i].used && SBox_ModelNameEqual( s_Cache[i].name, modelName ))
+		if( s_Cache[i].used && s_Cache[i].body == body &&
+		    SBox_ModelNameEqual( s_Cache[i].name, modelName ))
 			return &s_Cache[i].geometry;
 	}
 
@@ -465,12 +598,14 @@ const SBoxModelGeometry *SBox_GetModelGeometry( const char *modelName )
 	byte *data;
 
 	entry.used = true;
+	entry.body = body;
 	snprintf( entry.name, sizeof( entry.name ), "%s", modelName );
 
 	data = (byte *)g_engfuncs.pfnLoadFileForMe( modelName, &len );
 	if( data )
 	{
-		SBox_ParseGeometry( data, len, entry.geometry, entry.points );
+		SBox_ParseGeometry( data, len, body, entry.geometry, entry.points,
+			entry.meshes, entry.meshPointers, entry.meshPointCounts );
 		g_engfuncs.pfnFreeFile( data );
 	}
 	else
@@ -486,10 +621,17 @@ void SBox_ClearModelGeometryCache( void )
 	for( int i = 0; i < s_iCacheCount; i++ )
 	{
 		s_Cache[i].points.clear( );
+		s_Cache[i].meshes.clear( );
+		s_Cache[i].meshPointers.clear( );
+		s_Cache[i].meshPointCounts.clear( );
 		s_Cache[i].geometry.points = NULL;
 		s_Cache[i].geometry.pointCount = 0;
+		s_Cache[i].geometry.meshPoints = NULL;
+		s_Cache[i].geometry.meshPointCounts = NULL;
+		s_Cache[i].geometry.meshCount = 0;
 		s_Cache[i].geometry.valid = false;
 		s_Cache[i].used = false;
+		s_Cache[i].body = 0;
 		s_Cache[i].name[0] = 0;
 	}
 

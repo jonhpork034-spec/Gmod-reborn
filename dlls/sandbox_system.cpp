@@ -310,7 +310,7 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	if( tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f )
 		return false;
 
-	out = tr.vecEndPos + Vector( 0, 0, 1 );
+	out = tr.vecEndPos;
 
 	if( fabs( out.x ) > limit || fabs( out.y ) > limit || out.z < -4096.0f || out.z > 8192.0f )
 		return false;
@@ -1047,6 +1047,136 @@ static float SBox_TraceFloorZ( const Vector &origin )
 	return origin.z;
 }
 
+// Lowest point of the rendered model (not Jolt's conservative AABB) after
+// applying the entity transform. Used by sbox_modelcheck to distinguish a
+// real visual gap from the AABB padding of a tilted body.
+static float SBox_PropVisualBottom( CPropSandbox *pProp, const SBoxModelGeometry *geometry )
+{
+	const float d2r = 3.14159265f / 180.0f;
+	float minZ;
+	float sp, cp, sy, cy, sr, cr;
+	float row0[3], row1[3], row2[3];
+
+	if( !pProp || !pProp->pev || !geometry || !geometry->points || geometry->pointCount <= 0 )
+		return pProp && pProp->pev ? pProp->pev->origin.z + pProp->pev->mins.z : 0.0f;
+
+	sp = sinf( pProp->pev->angles.x * d2r );
+	cp = cosf( pProp->pev->angles.x * d2r );
+	sy = sinf( pProp->pev->angles.y * d2r );
+	cy = cosf( pProp->pev->angles.y * d2r );
+	sr = sinf( pProp->pev->angles.z * d2r );
+	cr = cosf( pProp->pev->angles.z * d2r );
+
+	// Same matrix as Matrix4x4_CreateFromEntity in the engine.
+	row0[0] = cp * cy;
+	row0[1] = sr * sp * cy - cr * sy;
+	row0[2] = cr * sp * cy + sr * sy;
+	row1[0] = cp * sy;
+	row1[1] = sr * sp * sy + cr * cy;
+	row1[2] = cr * sp * sy - sr * cy;
+	row2[0] = -sp;
+	row2[1] = sr * cp;
+	row2[2] = cr * cp;
+
+	minZ = 1.0e30f;
+
+	for( int i = 0; i < geometry->pointCount; i++ )
+	{
+		const Vector &p = geometry->points[i];
+		float z = pProp->pev->origin.z
+			+ p.x * row0[2]
+			+ p.y * row1[2]
+			+ p.z * row2[2];
+
+		if( z < minZ )
+			minZ = z;
+	}
+
+	if( minZ > 1.0e29f )
+		minZ = pProp->pev->origin.z + pProp->pev->mins.z;
+
+	return minZ;
+}
+static void SBox_ModelCheckCmd( void )
+{
+	int total = 0;
+	int ok = 0;
+	int bad = 0;
+	CBaseEntity *pStart;
+	Vector base;
+	float floorZ;
+
+	if( g_iModelCount <= 0 )
+	{
+		SBox_ConsolePrint( "[phys] modelcheck: no precached prop models\n" );
+		return;
+	}
+
+	pStart = UTIL_FindEntityByClassname( NULL, "info_player_start" );
+	base = pStart ? pStart->pev->origin : Vector( 0, 0, 64 );
+	floorZ = SBox_TraceFloorZ( base );
+
+	SBox_CleanupIndex( SBOX_SELFTEST_OWNER, NULL );
+
+	for( int i = 0; i < g_iModelCount; i++ )
+	{
+		SBoxModel *entry = &g_Models[i];
+		Vector origin = base;
+		CPropSandbox *pProp;
+		float bottom, gap;
+		bool verbose = sbox_physics_debug.value != 0.0f;
+
+		origin.z = floorZ - entry->mins.z;
+
+		pProp = CPropSandbox::CreateProp( entry, origin, Vector( 0, 0, 0 ), SBOX_SELFTEST_OWNER );
+		total++;
+
+		if( !pProp )
+		{
+			bad++;
+			SBox_ConsolePrint( "[phys] modelcheck FAIL spawn %s\n", entry->name );
+			continue;
+		}
+
+		for( int step = 0; step < 120; step++ )
+			Phys_Step( 1.0f / 60.0f );
+
+		{
+			const SBoxModelGeometry *geometry =
+				SBox_GetModelGeometry( entry->name, pProp->pev->body );
+			float visualBottom = SBox_PropVisualBottom( pProp, geometry );
+			float visualGap = visualBottom - floorZ;
+
+			bottom = pProp->pev->origin.z + pProp->pev->mins.z;
+			gap = bottom - floorZ;
+
+			if( fabsf( visualGap ) <= 2.0f )
+				ok++;
+			else
+				bad++;
+
+			if( verbose || fabsf( visualGap ) > 2.0f )
+			{
+				float localFloor = SBox_TraceFloorZ( pProp->pev->origin );
+
+				SBox_ConsolePrint(
+					"[phys] modelcheck %-40s x=%.1f y=%.1f z=%.1f pitch=%.1f yaw=%.1f roll=%.1f localfloor=%.1f mins=%.1f modelmin=%.1f visualbottom=%.1f visualgap=%.1f aabbgap=%.1f sleeping=%d\n",
+					entry->name, pProp->pev->origin.x, pProp->pev->origin.y,
+					pProp->pev->origin.z, pProp->pev->angles.x, pProp->pev->angles.y,
+					pProp->pev->angles.z, localFloor, pProp->pev->mins.z, entry->mins.z,
+					visualBottom, visualGap, gap,
+					Phys_PropIsSleeping( pProp ) ? 1 : 0 );
+			}
+		}
+
+		UTIL_Remove( pProp );
+	}
+
+	SBox_CleanupIndex( SBOX_SELFTEST_OWNER, NULL );
+	SBox_ConsolePrint( "[phys] modelcheck: models=%d ok=%d bad=%d floor=%.1f\n",
+		total, ok, bad, floorZ );
+}
+
 static void SBox_StressServer( int requestedProps, int requestedNPCs )
 {
 	if( g_iModelCount <= 0 )
@@ -1154,6 +1284,7 @@ void SBox_RegisterCVars( void )
 {
 	CVAR_REGISTER( &sbox_debug );
 	CVAR_REGISTER( &sbox_physics );
+	CVAR_REGISTER( &sbox_physics_debug );
 	CVAR_REGISTER( &sbox_test_mode );
 	CVAR_REGISTER( &sbox_maxprops );
 	CVAR_REGISTER( &sbox_maxnpcs );
@@ -1173,6 +1304,7 @@ void SBox_RegisterServerCommands( void )
 	g_engfuncs.pfnAddServerCommand( "sbox_stats", SBox_ServerStatsCmd );
 	g_engfuncs.pfnAddServerCommand( "sbox_selftest", SBox_SelfTestCmd );
 	g_engfuncs.pfnAddServerCommand( "sbox_stress", SBox_ServerStressCmd );
+	g_engfuncs.pfnAddServerCommand( "sbox_modelcheck", SBox_ModelCheckCmd );
 }
 
 bool SBox_HandleClientCommand( edict_t *pEntity, const char *pcmd )

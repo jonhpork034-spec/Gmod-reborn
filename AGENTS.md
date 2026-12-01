@@ -136,6 +136,7 @@ cd ~/XASH/game_build
 | `sbox_precache_limit` | 120 | сколько моделей из `spawnlist.txt` прекешить |
 | `sbox_debug` | 0 | dev-режим: разрешает `gmod_stress` и подробные логи |
 | `sbox_physics` | 1 | Jolt Physics (0 — GoldSrc-заглушка) |
+| `sbox_physics_debug` | 0 | диагностика Jolt: 1 — подробный `sbox_modelcheck`, 2 — без compound-форм |
 | `sbox_test_mode` | 0 | headless-прогон selftest+stress (ставится `SBOX_TEST_MODE=1`) |
 
 Клиентский cvar: `sbox_metrics` (1 — показывать FPS/props/physics ms).
@@ -150,7 +151,8 @@ cd ~/XASH/game_build
 
 Серверные консольные команды: `sbox_stats` (props/npcs/free edicts/physics
 bodies/phys ms), `sbox_selftest` (детерминированный spawn → физган → undo →
-cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15).
+cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_modelcheck`
+(спавн всех прекешнутых моделей на полу и проверка зазора до пола).
 
 ## Инварианты и подводные камни
 
