@@ -261,13 +261,11 @@ void CPropSandbox::OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, fl
 	{
 		const float d2r = 3.14159265f / 180.0f;
 
-		// Zero deltas mean the player stopped rotating: clear the target so
-		// the prop does not keep chasing an old orientation.
+		// No mouse movement this frame: keep the target. The angular PD
+		// controller still has to finish the rotation requested last frame.
+		// Clearing it here made the prop stop after a single 1/60 step.
 		if( fabsf( flPitchDelta ) < 0.001f && fabsf( flYawDelta ) < 0.001f )
-		{
-			Phys_RotateProp( this, 0.0f, 0.0f );
 			return;
-		}
 
 		// Yaw follows the world Z axis; pitch follows the player's right
 		// axis so the prop tilts in the same direction as the view.

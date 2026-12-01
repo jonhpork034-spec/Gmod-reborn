@@ -988,14 +988,32 @@ static void SBox_SelfTestCmd( void )
 		SBox_PropOnPhysgunGrab( pProp, NULL );
 		SBox_SelfCheck( pProp->m_bHeld, "physgun grabs prop", checks, failures );
 
-		float target[3] = { startOrigin.x + 48.0f, startOrigin.y, startOrigin.z };
+		float target[3] = { startOrigin.x + 200.0f, startOrigin.y, startOrigin.z };
 		SBox_PropOnPhysgunMove( pProp, NULL, target, 0.016f );
 		SBox_SelfCheck( pProp->pev->velocity.Length( ) > 0.1f, "physgun moves prop", checks, failures );
 
+		// Pull it clear of the other selftest props so contacts do not mask
+		// the rotation test.
+		for( int i = 0; i < 30; i++ )
+			Phys_Step( 1.0f / 60.0f );
+
 		float oldYaw = pProp->pev->angles.y;
 		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 45.0f );
-		Phys_Step( 1.0f / 60.0f );
-		SBox_SelfCheck( fabs( pProp->pev->angles.y - oldYaw ) > 1.0f, "physgun rotates prop", checks, failures );
+		// The controller calls rotate(0,0) on the next frame when the mouse
+		// stops; that must not cancel the requested rotation.
+		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 0.0f );
+		for( int i = 0; i < 6; i++ )
+			Phys_Step( 1.0f / 60.0f );
+		SBox_SelfCheck( fabs( pProp->pev->angles.y - oldYaw ) > 5.0f, "physgun rotates prop", checks, failures );
+
+		// Continuous mouse movement: every frame adds a small target delta.
+		float yawBefore = pProp->pev->angles.y;
+		for( int i = 0; i < 8; i++ )
+		{
+			SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 10.0f );
+			Phys_Step( 1.0f / 60.0f );
+		}
+		SBox_SelfCheck( fabs( pProp->pev->angles.y - yawBefore ) > 20.0f, "physgun continuous rotation", checks, failures );
 
 		SBox_PropOnPhysgunFreeze( pProp, NULL );
 		Phys_Step( 1.0f / 60.0f );

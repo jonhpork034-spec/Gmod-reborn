@@ -168,7 +168,9 @@ void CPhysgunController::Update( CPhysgun *pGun, CBasePlayer *pPlayer )
 			if( fabs( dpitch ) > 0.001f || fabs( dyaw ) > 0.001f )
 			{
 				SBox_PropOnPhysgunRotate( pGrabbed, pPlayer, dpitch * 2.0f, dyaw * 2.0f );
-				m_vecLockAngles = vecViewAngles;
+				// Keep m_vecLockAngles at the angle captured when rotation
+				// started. The client resets its view to that same angle every
+				// frame, so each delta is this frame's mouse movement.
 			}
 			else
 			{
