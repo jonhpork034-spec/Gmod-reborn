@@ -81,13 +81,33 @@ struct SBoxStudioModel
 	int32_t	numnorms;
 	int32_t	norminfoindex;
 	int32_t	normindex;
-	int32_t	numgroups;
-	int32_t	groupindex;
+	int32_t	blendvertinfoindex;
+	int32_t	blendnorminfoindex;
+};
+
+// A bone's rest pose. value[0..2] is the local position, value[3..5] the
+// local Euler rotation in radians (studio convention).
+struct SBoxStudioBone
+{
+	char	name[32];
+	int32_t	parent;
+	int32_t	unused;
+	int32_t	bonecontroller[6];
+	float	value[6];
+	float	scale[6];
+};
+
+struct SBoxBoneWeight
+{
+	uint8_t	weight[4];
+	int8_t	bone[4];
 };
 
 static_assert( sizeof( SBoxStudioHeader ) == 244, "studiohdr_t layout" );
 static_assert( sizeof( SBoxStudioBodyPart ) == 76, "studiobodyparts_t layout" );
 static_assert( sizeof( SBoxStudioModel ) == 112, "studiomodel_t layout" );
+static_assert( sizeof( SBoxStudioBone ) == 112, "mstudiobone_t layout" );
+static_assert( sizeof( SBoxBoneWeight ) == 8, "mstudioboneweight_t layout" );
 
 struct SBoxModelCacheEntry
 {
@@ -157,6 +177,61 @@ static bool SBox_HeaderBounds( const SBoxStudioHeader *hdr, Vector &mins, Vector
 	return true;
 }
 
+static void SBox_StudioQuat( const float *angles, float q[4] )
+{
+	// Matches engine AngleQuaternion(..., studio = true): angles are radians,
+	// value[3] = pitch (X), value[4] = yaw (Y), value[5] = roll (Z).
+	float sr = sinf( angles[0] * 0.5f );
+	float cr = cosf( angles[0] * 0.5f );
+	float sp = sinf( angles[1] * 0.5f );
+	float cp = cosf( angles[1] * 0.5f );
+	float sy = sinf( angles[2] * 0.5f );
+	float cy = cosf( angles[2] * 0.5f );
+
+	q[0] = sr * cp * cy - cr * sp * sy;
+	q[1] = cr * sp * cy + sr * cp * sy;
+	q[2] = cr * cp * sy - sr * sp * cy;
+	q[3] = cr * cp * cy + sr * sp * sy;
+}
+
+static void SBox_QuatMatrix( const float q[4], float m[3][3] )
+{
+	float x = q[0], y = q[1], z = q[2], w = q[3];
+	float xx = x * x, yy = y * y, zz = z * z;
+	float xy = x * y, xz = x * z, yz = y * z;
+	float wx = w * x, wy = w * y, wz = w * z;
+
+	m[0][0] = 1.0f - 2.0f * ( yy + zz );
+	m[0][1] = 2.0f * ( xy - wz );
+	m[0][2] = 2.0f * ( xz + wy );
+	m[1][0] = 2.0f * ( xy + wz );
+	m[1][1] = 1.0f - 2.0f * ( xx + zz );
+	m[1][2] = 2.0f * ( yz - wx );
+	m[2][0] = 2.0f * ( xz - wy );
+	m[2][1] = 2.0f * ( yz + wx );
+	m[2][2] = 1.0f - 2.0f * ( xx + yy );
+}
+
+static void SBox_MatrixMultiply( const float a[3][3], const float b[3][3], float out[3][3] )
+{
+	float tmp[3][3];
+
+	for( int i = 0; i < 3; i++ )
+	{
+		for( int j = 0; j < 3; j++ )
+			tmp[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+	}
+
+	memcpy( out, tmp, sizeof( tmp ));
+}
+
+static void SBox_MatrixVector( const float m[3][3], const float *v, float *out )
+{
+	out[0] = m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2];
+	out[1] = m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2];
+	out[2] = m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2];
+}
+
 static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &geometry,
 	std::vector<Vector> &points )
 {
@@ -175,6 +250,48 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 	bool haveHeaderBounds = SBox_HeaderBounds( hdr, headerMins, headerMaxs );
 
 	points.clear( );
+
+	float boneRot[128][3][3];
+	float bonePos[128][3];
+	int boneCount = 0;
+	bool haveBones = false;
+
+	if( hdr->numbones > 0 && hdr->numbones <= 128 &&
+	    SBox_RangeOk( hdr->boneindex, hdr->numbones, sizeof( SBoxStudioBone ), len ))
+	{
+		const SBoxStudioBone *bones = (const SBoxStudioBone *)( data + hdr->boneindex );
+
+		boneCount = hdr->numbones;
+
+		for( int b = 0; b < boneCount; b++ )
+		{
+			float q[4];
+			float local[3][3];
+			int parent = bones[b].parent;
+
+			SBox_StudioQuat( &bones[b].value[3], q );
+			SBox_QuatMatrix( q, local );
+
+			if( parent >= 0 && parent < b && parent < boneCount )
+			{
+				float translated[3];
+
+				SBox_MatrixMultiply( boneRot[parent], local, boneRot[b] );
+				SBox_MatrixVector( boneRot[parent], bones[b].value, translated );
+
+				for( int k = 0; k < 3; k++ )
+					bonePos[b][k] = bonePos[parent][k] + translated[k];
+			}
+			else
+			{
+				memcpy( boneRot[b], local, sizeof( local ));
+				for( int k = 0; k < 3; k++ )
+					bonePos[b][k] = bones[b].value[k];
+			}
+		}
+
+		haveBones = true;
+	}
 
 	if( hdr->numbodyparts > 0 &&
 	    SBox_RangeOk( hdr->bodypartindex, hdr->numbodyparts, sizeof( SBoxStudioBodyPart ), len ))
@@ -202,12 +319,77 @@ static void SBox_ParseGeometry( const byte *data, int len, SBoxModelGeometry &ge
 					continue;
 
 				const float *verts = (const float *)( data + model.vertindex );
+				bool haveVertexBones = haveBones &&
+					SBox_RangeOk( model.vertinfoindex, model.numverts, 1, len );
+				bool haveBlend = haveBones &&
+					SBox_RangeOk( model.blendvertinfoindex, model.numverts, sizeof( SBoxBoneWeight ), len );
 
 				for( int v = 0; v < model.numverts; v++ )
 				{
 					float x = verts[v * 3 + 0];
 					float y = verts[v * 3 + 1];
 					float z = verts[v * 3 + 2];
+
+					if( !( x == x ) || !( y == y ) || !( z == z ))
+						continue;
+					if( fabsf( x ) > SBOX_MODEL_MAX_COORD ||
+					    fabsf( y ) > SBOX_MODEL_MAX_COORD ||
+					    fabsf( z ) > SBOX_MODEL_MAX_COORD )
+						continue;
+
+					if( haveBones )
+					{
+						float local[3] = { x, y, z };
+						float rotated[3];
+						bool transformed = false;
+
+						// Skinned models: blend up to four bone influences.
+						if( haveBlend )
+						{
+							const SBoxBoneWeight *weights =
+								(const SBoxBoneWeight *)( data + model.blendvertinfoindex );
+							float sum = 0.0f;
+							float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+
+							for( int k = 0; k < 4; k++ )
+							{
+								int weight = weights[v].weight[k];
+								int bone = weights[v].bone[k];
+
+								if( weight <= 0 || bone < 0 || bone >= boneCount )
+									continue;
+
+								SBox_MatrixVector( boneRot[bone], local, rotated );
+								tx += ( rotated[0] + bonePos[bone][0] ) * (float)weight;
+								ty += ( rotated[1] + bonePos[bone][1] ) * (float)weight;
+								tz += ( rotated[2] + bonePos[bone][2] ) * (float)weight;
+								sum += (float)weight;
+							}
+
+							if( sum > 0.0f )
+							{
+								x = tx / sum;
+								y = ty / sum;
+								z = tz / sum;
+								transformed = true;
+							}
+						}
+
+						if( !transformed )
+						{
+							int bone = 0;
+
+							if( haveVertexBones )
+								bone = (int)((const uint8_t *)data)[model.vertinfoindex + v];
+							if( bone < 0 || bone >= boneCount )
+								bone = 0;
+
+							SBox_MatrixVector( boneRot[bone], local, rotated );
+							x = rotated[0] + bonePos[bone][0];
+							y = rotated[1] + bonePos[bone][1];
+							z = rotated[2] + bonePos[bone][2];
+						}
+					}
 
 					if( !( x == x ) || !( y == y ) || !( z == z ))
 						continue;

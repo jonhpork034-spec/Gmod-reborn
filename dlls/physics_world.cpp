@@ -189,6 +189,7 @@ static int	s_iNextBodyId = 1;
 static int	s_iBodyCount = 0;
 static float	s_flLastStepMs = 0.0f;
 static double	s_dAccumulator = 0.0;
+static float	s_flAppliedGravity = -1.0f;
 
 static PhysBody		s_Bodies[PHYS_MAX_BODIES];
 static JoltBodyState	s_JoltBodies[PHYS_MAX_BODIES];
@@ -365,6 +366,16 @@ static void ClearPropShapeCache( void )
 	s_iPropShapeCount = 0;
 }
 
+static float Phys_GravityMeters( void )
+{
+	// GoldSrc gravity is in units/s^2 (sv_gravity defaults to 800).
+	// Matching it keeps Jolt props from feeling floaty.
+	float gravity = CVAR_GET_FLOAT( "sv_gravity" );
+	if( gravity <= 0.0f )
+		gravity = 800.0f;
+	return gravity * SBOX_UNITS_TO_METERS;
+}
+
 static bool InitJolt( void )
 {
 	if( s_bJoltReady )
@@ -383,13 +394,15 @@ static bool InitJolt( void )
 	s_pPhysics = new JPH::PhysicsSystem( );
 	s_pPhysics->Init( PHYS_JOLT_MAX_BODIES, 0, 4096, 4096,
 		s_BPLayer, s_ObjectVsBP, s_ObjectPair );
-	s_pPhysics->SetGravity( JPH::Vec3( 0, 0, -9.81f ));
 
-	// Props often spawn close to each other; extra position iterations keep
-	// deep overlaps from launching bodies through one-sided map triangles.
+	s_flAppliedGravity = Phys_GravityMeters( );
+	s_pPhysics->SetGravity( JPH::Vec3( 0, 0, -s_flAppliedGravity ));
+
 	JPH::PhysicsSettings settings = s_pPhysics->GetPhysicsSettings( );
-	settings.mNumVelocitySteps = 12;
-	settings.mNumPositionSteps = 4;
+	settings.mNumVelocitySteps = 10;
+	settings.mNumPositionSteps = 3;
+	settings.mPenetrationSlop = 0.01f;
+	settings.mSpeculativeContactDistance = 0.01f;
 	s_pPhysics->SetPhysicsSettings( settings );
 
 	s_WorldBody = JPH::BodyID( );
@@ -860,6 +873,8 @@ static bool AddWorldMeshFromBsp( void )
 
 	JPH::BodyCreationSettings body( result.Get( ).GetPtr( ), JPH::RVec3::sZero( ),
 		JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
+	body.mFriction = 0.8f;
+	body.mRestitution = 0.0f;
 	s_WorldBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
 		JPH::EActivation::DontActivate );
 
@@ -891,6 +906,8 @@ static void AddFallbackFloor( void )
 	JPH::BodyCreationSettings body( result.Get( ).GetPtr( ),
 		JPH::RVec3( 0, 0, -8192.0f * SBOX_UNITS_TO_METERS ),
 		JPH::Quat::sIdentity( ), JPH::EMotionType::Static, SBoxLayers::NON_MOVING );
+	body.mFriction = 0.8f;
+	body.mRestitution = 0.0f;
 	s_FallbackFloorBody = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
 		JPH::EActivation::DontActivate );
 
@@ -1043,12 +1060,9 @@ static void AddBrushEntityBodies( void )
 			moving ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
 			moving ? SBoxLayers::MOVING : SBoxLayers::NON_MOVING );
 
-		if( moving )
-		{
-			body.mAllowSleeping = false;
-			body.mFriction = 0.8f;
-			body.mRestitution = 0.0f;
-		}
+		body.mAllowSleeping = false;
+		body.mFriction = 0.8f;
+		body.mRestitution = 0.0f;
 
 		JPH::BodyID id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( body,
 			JPH::EActivation::DontActivate );
@@ -1249,7 +1263,7 @@ static JPH::ShapeRefC CreatePropShape( CPropSandbox *pProp )
 		for( int i = 0; i < geometry->pointCount; i++ )
 			points.push_back( ToJolt( geometry->points[i] ));
 
-		JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.01f );
+		JPH::ConvexHullShapeSettings hull( points.data( ), (int)points.size( ), 0.005f );
 		hull.mHullTolerance = 0.001f;
 
 		JPH::ShapeSettings::ShapeResult result = hull.Create( );
@@ -1565,6 +1579,7 @@ void Phys_InitWorld( void )
 	s_iBodyCount = 0;
 	s_flLastStepMs = 0.0f;
 	s_dAccumulator = 0.0;
+	s_flAppliedGravity = -1.0f;
 	s_iBrushBodyCount = 0;
 	s_bBrushScanned = false;
 	s_iNextConstraintId = 1;
@@ -1592,7 +1607,8 @@ void Phys_InitWorld( void )
 	if( !AddWorldMeshFromBsp( ))
 		AddFallbackFloor( );
 
-	Phys_Print( "[phys] Jolt ready (units=%.3f m, gravity -9.81)\n", SBOX_UNITS_TO_METERS );
+	Phys_Print( "[phys] Jolt ready (units=%.3f m, gravity -%.2f m/s^2)\n",
+		SBOX_UNITS_TO_METERS, Phys_GravityMeters( ));
 }
 
 void Phys_ShutdownWorld( void )
@@ -1616,6 +1632,7 @@ void Phys_ShutdownWorld( void )
 	s_iBodyCount = 0;
 	s_flLastStepMs = 0.0f;
 	s_dAccumulator = 0.0;
+	s_flAppliedGravity = -1.0f;
 	memset( s_BodyUsed, 0, sizeof( s_BodyUsed ));
 	for( int i = 0; i < PHYS_MAX_BODIES; i++ )
 		s_JoltBodies[i] = JoltBodyState( );
@@ -1643,6 +1660,13 @@ void Phys_Step( float dt )
 
 	if( dt <= 0.0f )
 		return;
+
+	float gravity = Phys_GravityMeters( );
+	if( fabsf( gravity - s_flAppliedGravity ) > 0.001f )
+	{
+		s_pPhysics->SetGravity( JPH::Vec3( 0, 0, -gravity ));
+		s_flAppliedGravity = gravity;
+	}
 
 	double startMs = Phys_NowMs( );
 
@@ -1743,9 +1767,9 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		settings.mAllowDynamicOrKinematic = true;
 		settings.mAllowSleeping = true;
 		settings.mFriction = 0.8f;
-		settings.mRestitution = 0.1f;
+		settings.mRestitution = 0.0f;
 		settings.mLinearDamping = 0.05f;
-		settings.mAngularDamping = 0.8f;
+		settings.mAngularDamping = 0.3f;
 		settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
 		settings.mEnhancedInternalEdgeRemoval = true;
 		settings.mMaxLinearVelocity = 50.0f;

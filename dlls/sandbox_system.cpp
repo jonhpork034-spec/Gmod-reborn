@@ -302,28 +302,22 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	vecSrc = pPlayer->GetGunPosition( ) + gpGlobals->v_forward * 64.0f;
 	vecFloor = vecSrc - Vector( 0, 0, 128 );
 
-	UTIL_TraceHull( vecSrc, vecFloor, ignore_monsters, 1, pPlayer->edict(), &tr );
+	// Point trace: vecEndPos is the actual surface. A hull trace would
+	// return the hull origin (hull 1 is the crouched player, mins.z = -18),
+	// which used to place props ~19 units above the floor.
+	UTIL_TraceLine( vecSrc, vecFloor, ignore_monsters, pPlayer->edict(), &tr );
 
-	if( tr.fStartSolid )
-	{
-		vecSrc.z += 24.0f;
-		vecFloor = vecSrc - Vector( 0, 0, 128 );
-		UTIL_TraceHull( vecSrc, vecFloor, ignore_monsters, 1, pPlayer->edict(), &tr );
+	if( tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f )
+		return false;
 
-		if( tr.fStartSolid )
-			return false;
-	}
-
-	if( tr.flFraction < 1.0f )
-		out = tr.vecEndPos + Vector( 0, 0, 1 );
-	else
-		out = vecSrc;
+	out = tr.vecEndPos + Vector( 0, 0, 1 );
 
 	if( fabs( out.x ) > limit || fabs( out.y ) > limit || out.z < -4096.0f || out.z > 8192.0f )
 		return false;
 
-	// final bbox check against the world/other entities
-	UTIL_TraceHull( out, out, ignore_monsters, 1, pPlayer->edict(), &tr );
+	// Clearance check with the crouched hull's bottom sitting at out.
+	Vector hullOrigin = out + Vector( 0, 0, 18 );
+	UTIL_TraceHull( hullOrigin, hullOrigin, ignore_monsters, 1, pPlayer->edict(), &tr );
 	if( tr.fStartSolid || tr.fAllSolid )
 		return false;
 
@@ -526,10 +520,9 @@ static void SBox_SpawnProp( CBasePlayer *pPlayer, const char *model )
 
 	angles = Vector( 0, pPlayer->pev->v_angle.y, 0 );
 
-	// The trace returns a point on the surface; put the model's lowest vertex
-	// on it instead of burying half the bbox in the floor.
-	if( entry->mins.z < 0.0f )
-		origin.z -= entry->mins.z;
+	// The trace returns the floor surface; put the model's lowest vertex on it
+	// instead of burying half the bbox in the floor.
+	origin.z -= entry->mins.z;
 
 	pProp = CPropSandbox::CreateProp( entry, origin, angles, playerIdx );
 	if( !pProp )
