@@ -294,6 +294,7 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	Vector vecSrc, vecFloor;
 	TraceResult tr;
 	float limit = 16000.0f;
+	bool haveFloor = false;
 
 	if( !pPlayer || !pPlayer->IsAlive( ))
 		return false;
@@ -311,27 +312,51 @@ static bool SBox_SpawnOrigin( CBasePlayer *pPlayer, Vector &out )
 	// Retry from eye height at the same horizontal position.
 	if( tr.fStartSolid )
 	{
-		// Aim point is inside geometry (usually a wall). Fall back to the
-		// floor under the player instead of refusing to spawn anything.
-		vecSrc = pPlayer->GetGunPosition( );
+		vecSrc.z = pPlayer->GetGunPosition( ).z;
 		vecFloor = vecSrc - Vector( 0, 0, 4096 );
 		UTIL_TraceLine( vecSrc, vecFloor, ignore_monsters, pPlayer->edict(), &tr );
 	}
 
-	if( tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f )
-		return false;
+	if( !tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f )
+	{
+		out = tr.vecEndPos;
+		haveFloor = true;
+	}
 
-	out = tr.vecEndPos;
+	if( !haveFloor )
+	{
+		// Aim point is inside geometry or there is no floor below the crosshair.
+		// Fall back to the floor under the player's feet.
+		out = pPlayer->pev->origin;
+		out.z = pPlayer->pev->absmin.z;
+
+		if( out.z >= pPlayer->pev->origin.z )
+			out.z = pPlayer->pev->origin.z - 36.0f;
+
+		if( sbox_debug.value != 0.0f )
+		{
+			SBox_ConsolePrint(
+				"[sbox] spawn trace fallback: start=%d all=%d frac=%.2f out=(%.0f %.0f %.0f)\n",
+				tr.fStartSolid, tr.fAllSolid, tr.flFraction, out.x, out.y, out.z );
+		}
+	}
 
 	if( fabs( out.x ) > limit || fabs( out.y ) > limit || out.z < -4096.0f || out.z > 8192.0f )
-		return false;
+	{
+		out = pPlayer->pev->origin;
+		out.z = pPlayer->pev->absmin.z;
+	}
 
-	// Clearance check with the crouched hull's bottom one unit above the
-	// floor. Exactly on the surface makes the engine report fStartSolid.
+	// Clearance is best-effort: a tight map corner must not block spawning
+	// entirely. Jolt will depenetrate the body on the next step.
 	Vector hullOrigin = out + Vector( 0, 0, 19 );
 	UTIL_TraceHull( hullOrigin, hullOrigin, ignore_monsters, 1, pPlayer->edict(), &tr );
-	if( tr.fStartSolid || tr.fAllSolid )
-		return false;
+
+	if( ( tr.fStartSolid || tr.fAllSolid ) && sbox_debug.value != 0.0f )
+	{
+		SBox_ConsolePrint( "[sbox] spawn clearance solid at (%.0f %.0f %.0f)\n",
+			out.x, out.y, out.z );
+	}
 
 	return true;
 }
