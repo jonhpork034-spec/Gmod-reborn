@@ -70,7 +70,7 @@ Smoke-тест поднимает dedicated-сервер на `+map test +port 2
 ```sh
 python3 tools/test_sandbox.py
 python3 tools/test_sandbox.py --keep-log   # сохранить лог сервера
-python3 tools/test_lua.py                  # autorun / hooks / lua_reload / lua_run
+python3 tools/test_lua.py                  # autorun / hooks / timers / watchdog / lua_reload / lua_run
 ```
 
 Скрипт выставляет `SBOX_TEST_MODE=1`; сервер после загрузки карты детерминированно
@@ -103,11 +103,15 @@ cd ~/XASH/game_build
 - `sandbox_events.h/.cpp` — шина событий `OnPropRemoved`, `OnPropFrozen`,
   `OnPlayerDisconnect`. `physics_world` подписывается на неё и не включает
   `sandbox_system.cpp`; UI/метрики получают состояние через сеть/команды.
-- `sandbox_lua.h/.cpp` — серверный LuaJIT 2.1 (GC64) + sol2: песочница
-  `sol::state`, автозагрузка `lua/autorun/`, хук-система, `ents.Create`/
-  `ents.SpawnProp`, безопасные handle-обёртки `entindex + serialnumber`.
-  `SBox_Lua_Start` вызывается из `SBox_WorldPrecache`, `SBox_Lua_Think` — из
-  `StartFrame`, `SBox_Lua_Shutdown` — из `ServerDeactivate`.
+- `sandbox_lua.h` + `lua/` — серверный LuaJIT 2.1 (GC64) + sol2. Публичный
+  заголовок не включает Lua/sol2; реализация разбита на `lua/lua_core.cpp`
+  (состояние, песочница, allocator и лимит памяти, watchdog, команды),
+  `lua_math.cpp`, `lua_ents.cpp`, `lua_hooks.cpp`, `lua_timers.cpp`.
+  Автозагрузка `lua/autorun/`, хук-система, `ents.Create`/`ents.SpawnProp`/
+  `ents.GetAll`/`ents.FindByClass`, безопасные handle-обёртки
+  `entindex + serialnumber`. `SBox_Lua_Start` вызывается из
+  `SBox_WorldPrecache`, `SBox_Lua_Think` — из `StartFrame`,
+  `SBox_Lua_Shutdown` — из `ServerDeactivate`.
 - `physgun_controller.h/.cpp` — захват/перемещение/вращение/заморозка и всё
   состояние физгана. `weapon_physgun.cpp` — тонкая оболочка (< 200 строк):
   регистрация класса, модели/анимации, делегирование в контроллер.
@@ -171,8 +175,9 @@ cd ~/XASH/game_build
 bodies/phys ms), `sbox_selftest` (детерминированный spawn → физган → undo →
 cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_modelcheck`
 (спавн всех прекешнутых моделей на полу и проверка зазора до пола),
-`lua_reload` (пересоздать `sol::state` и заново прогрузить autorun) и
-`lua_run <код>` (выполнить Lua-код из консоли). В `lua_run` консоль Xash
+`lua_reload` (пересоздать `sol::state` и заново прогрузить autorun),
+`lua_run <код>` (выполнить Lua-код из консоли) и `lua_mem` (текущий и
+пиковый расход памяти Lua, лимит 256 MB). В `lua_run` консоль Xash
 трактует `;` как разделитель команд; оберните сниппет в двойные кавычки,
 чтобы выполнить несколько инструкций:
 `lua_run "local v=Vector(1,2,3); print(v:Length())"`.
@@ -185,19 +190,40 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
 - Запрещены `ffi`, `io`, `debug`, `os.execute/remove/rename/exit` и прочие
   файловые/процессные функции, `package.loadlib`, C-загрузчики модулей;
   из `os` остаются только `time`/`clock`. `dofile`/`loadfile` удалены.
+  Глобальный `debug` всегда `nil`; C++ сохраняет ссылку на
+  `debug.traceback` до очистки таблицы.
+- Глобальные переменные `SERVER = true`, `CLIENT = false`, `CurTime()`
+  (время сервера).
 - Значения: `Vector(x,y,z)`, `QAngle(pitch,yaw,roll)` с операторами
   `+ - * / ==`, `tostring`; у `Vector` — `Length`, `Length2D`, `Normalize`,
   `Dot`, `Cross`; у `QAngle` — `Forward`, `Right`, `Up`.
 - Сущности: `ents.Create(classname[, pos[, ang]])`,
-  `ents.SpawnProp(model, pos, ang)`. Проп должен быть в `spawnlist.txt`
-  (иначе `nil`). Методы: `IsValid`, `GetPos`, `SetPos`, `GetAngles`,
-  `SetAngles`, `GetVelocity`, `SetVelocity`, `ApplyForceCenter`, `SetModel`,
-  `Remove`, `GetIndex`, `GetClassname`, `IsPlayer`, `IsAlive`.
+  `ents.SpawnProp(model, pos, ang)`, `ents.GetAll()`,
+  `ents.FindByClass(classname)` (фильтрация в C++, world и `FL_KILLME`
+  исключены). Проп должен быть в `spawnlist.txt` (иначе `nil`). Методы:
+  `IsValid`, `GetPos`, `SetPos`, `GetAngles`, `SetAngles`, `GetVelocity`,
+  `SetVelocity`, `ApplyForceCenter`, `SetModel`, `Remove`, `GetIndex`,
+  `GetClassname`, `IsPlayer`, `IsAlive`.
+- Таймеры: `timer.Simple(delay, fn)`, `timer.Create(id, delay, repetitions,
+  fn)` (`0` — бесконечно), `timer.Remove(id)`, `timer.Exists(id)`. Ошибка
+  одного колбэка не ломает остальные таймеры и печатается с traceback.
 - Хуки: `hook.Add(event, id, fn)`, `hook.Remove(event, id)`,
   `hook.Run(event, ...)`, `hook.GetTable([event])`. Сервер вызывает
-  `Think` каждый кадр и `PlayerInitialSpawn(ply)` после `pPlayer->Spawn()`.
-- Ошибки в хуках ловятся через `pcall` и печатаются в серверную консоль;
-  одна упавшая функция не останавливает остальные.
+  `Think` каждый кадр, `PlayerInitialSpawn(ply)` после первого спавна,
+  `PlayerSpawn(ply)` в конце `CBasePlayer::Spawn`,
+  `PlayerDisconnected(ply)` до очистки флагов и `EntityRemoved(ent)` в
+  `UTIL_Remove` до `UpdateOnRemove()`/`FL_KILLME`.
+- Ошибки в хуках, таймерах, `lua_run` и autorun ловятся через
+  `sol::protected_function` с сохранённым `debug.traceback`; в консоль
+  печатается полный стек (файл, строка, цепочка вызовов). Одна упавшая
+  функция не останавливает остальные.
+- Память Lua ограничена 256 MB кастомным allocator'ом; при превышении
+  Lua получает OOM-ошибку, сервер не падает. `lua_mem` показывает текущий
+  и пиковый расход.
+- Перед входом в Lua (хуки, `lua_run`, таймеры) включается watchdog:
+  JIT отключается, `lua_sethook` с `LUA_MASKCOUNT` прерывает выполнение
+  после 2 000 000 инструкций (`instruction limit exceeded`), после чего
+  состояние остаётся рабочим.
 - `sbox.version`, `sbox.mapname`, `sbox.log(msg)`, `sbox.curtime()`,
   `sbox.frametime()`, `sbox.maxentities()`; `print`/`Msg` перенаправлены в
   серверный лог.

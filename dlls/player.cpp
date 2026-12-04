@@ -25,6 +25,7 @@
 
 #include "cbase.h"
 #include "player.h"
+#include "sandbox_lua.h"
 #include "trains.h"
 #include "nodes.h"
 #include "weapons.h"
@@ -3003,6 +3004,10 @@ void CBasePlayer::Spawn( void )
 	SET_VIEW(edict(), edict());
 
 	g_pGameRules->PlayerSpawn( this );
+
+	// Let server-side Lua observe every spawn path (first join, respawn and
+	// leaving spectator mode all reach CBasePlayer::Spawn).
+	SBox_Lua_PlayerSpawn( this );
 }
 
 void CBasePlayer::Precache( void )

@@ -123,6 +123,12 @@ void ClientDisconnect( edict_t *pEntity )
 		pSound->Reset();
 	}
 
+	// The player edict is still intact here; PlayerDisconnected callbacks get
+	// a valid handle before the engine scrubs the flags below.
+	CBasePlayer *pLuaPlayer = (CBasePlayer *)CBaseEntity::Instance( pEntity );
+	if( pLuaPlayer )
+		SBox_Lua_PlayerDisconnected( pLuaPlayer );
+
 	// since the edict doesn't get deleted, fix it so it doesn't interfere.
 	pEntity->v.takedamage = DAMAGE_NO;// don't attract autoaim
 	pEntity->v.solid = SOLID_NOT;// nonsolid

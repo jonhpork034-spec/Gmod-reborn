@@ -28,6 +28,7 @@
 #include "shake.h"
 #include "decals.h"
 #include "player.h"
+#include "sandbox_lua.h"
 #include "weapons.h"
 #include "gamerules.h"
 #include "byteswap.h"
@@ -1496,6 +1497,8 @@ void UTIL_Remove( CBaseEntity *pEntity )
 {
 	if( !pEntity )
 		return;
+
+	SBox_Lua_EntityRemoved( pEntity->edict( ));
 
 	pEntity->UpdateOnRemove();
 	pEntity->pev->flags |= FL_KILLME;

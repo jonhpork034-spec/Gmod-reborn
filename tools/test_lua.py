@@ -42,10 +42,36 @@ print("SBOX_LUA_TEST_BIT band=" .. tostring(bit.band(6, 3)))
 print("SBOX_LUA_TEST_QANGLE len=" .. tostring(QAngle(3, 4, 0):Length()) ..
 	" norm=" .. tostring(QAngle(3, 4, 0):Normalize():Length()))
 
+print("SBOX_LUA_TEST_GLOBALS server=" .. tostring(SERVER) ..
+	" client=" .. tostring(CLIENT) ..
+	" curt=" .. tostring(type(CurTime())) ..
+	" positive=" .. tostring(CurTime() >= 0))
+
 local e = ents.Create("info_target", Vector(1, 2, 3))
 print("SBOX_LUA_TEST_ENT valid=" .. tostring(e and e:IsValid()) ..
 	" class=" .. tostring(e and e:GetClassname()) ..
 	" pos=" .. tostring(e and e:GetPos()))
+
+local all_found = false
+local all_entities = ents.GetAll()
+for _, ent in ipairs(all_entities) do
+	if e and ent:GetIndex() == e:GetIndex() then
+		all_found = true
+	end
+end
+
+local by_class = ents.FindByClass("info_target")
+local class_found = false
+for _, ent in ipairs(by_class) do
+	if e and ent:GetIndex() == e:GetIndex() then
+		class_found = true
+	end
+end
+
+print("SBOX_LUA_TEST_QUERY all=" .. tostring(all_found) ..
+	" class=" .. tostring(class_found) ..
+	" all_count=" .. tostring(#all_entities) ..
+	" class_count=" .. tostring(#by_class))
 
 local p = ents.SpawnProp("models/props/fridge.mdl", Vector(-190, 0, 50), QAngle(0, 90, 0))
 print("SBOX_LUA_TEST_PROP valid=" .. tostring(p and p:IsValid()) ..
@@ -62,6 +88,36 @@ end
 local bad = ents.SpawnProp("models/props/does_not_exist.mdl", Vector(0, 0, 0))
 print("SBOX_LUA_TEST_BAD nil=" .. tostring(bad == nil))
 
+hook.Add("EntityRemoved", "sbox_lua_test", function(ent)
+	print("SBOX_LUA_TEST_REMOVED class=" .. tostring(ent:GetClassname()) ..
+		" valid=" .. tostring(ent:IsValid()))
+end)
+if e then
+	e:Remove()
+end
+
+timer.Simple(0.1, function()
+	print("SBOX_LUA_TEST_TIMER_SIMPLE curt=" .. tostring(CurTime() > 0))
+end)
+
+local timer_repeat = 0
+timer.Create("sbox_lua_test_repeat", 0.05, 3, function()
+	timer_repeat = timer_repeat + 1
+	if timer_repeat == 3 then
+		print("SBOX_LUA_TEST_TIMER_REPEAT n=3")
+	end
+end)
+
+timer.Create("sbox_lua_test_remove", 0.05, 0, function() end)
+timer.Simple(0.3, function()
+	local before = timer.Exists("sbox_lua_test_remove")
+	timer.Remove("sbox_lua_test_remove")
+	print("SBOX_LUA_TEST_TIMER_REMOVE before=" .. tostring(before) ..
+		" after=" .. tostring(timer.Exists("sbox_lua_test_remove")))
+end)
+timer.Simple(0.1, function() error("SBOX_LUA_TEST_TIMER_ERROR") end)
+timer.Simple(0.15, function() print("SBOX_LUA_TEST_TIMER_OK") end)
+
 local frames = 0
 hook.Add("Think", "sbox_lua_test", function()
 	frames = frames + 1
@@ -69,6 +125,19 @@ hook.Add("Think", "sbox_lua_test", function()
 		print("SBOX_LUA_TEST_THINK frames=" .. tostring(frames))
 	end
 end)
+
+local hook_errors = 0
+hook.Add("Think", "sbox_lua_test_error", function()
+	hook_errors = hook_errors + 1
+	if hook_errors == 2 then
+		hook.Remove("Think", "sbox_lua_test_error")
+		local function inner()
+			error("SBOX_LUA_TEST_HOOK_ERROR")
+		end
+		inner()
+	end
+end)
+
 hook.Add("PlayerInitialSpawn", "sbox_lua_test", function(ply)
 	print("SBOX_LUA_TEST_PLAYER index=" .. tostring(ply:GetIndex()))
 end)
@@ -138,7 +207,7 @@ def main() -> int:
     print("==> Lua server test")
     info(f"engine: {engine}")
     info(f"game:   {game_dir}")
-    info("mode:   autorun -> hooks -> lua_reload -> lua_run")
+    info("mode:   autorun -> hooks -> timers -> watchdog -> lua_reload -> lua_run")
 
     timed_out = False
     try:
@@ -152,16 +221,33 @@ def main() -> int:
                 env=env,
                 text=True,
             )
+
+            def send(line: str, delay: float) -> None:
+                proc.stdin.write(line + "\n")
+                proc.stdin.flush()
+                time.sleep(delay)
+
             try:
-                time.sleep(4.0)
-                proc.stdin.write('lua_reload\n')
-                proc.stdin.flush()
-                time.sleep(2.5)
-                proc.stdin.write('lua_run "print(\'SBOX_LUA_TEST_RUN\', Vector(1,2,3):Length())"\n')
-                proc.stdin.flush()
-                time.sleep(1.5)
-                proc.stdin.write("quit\n")
-                proc.stdin.flush()
+                time.sleep(4.5)
+                send("lua_reload", 2.5)
+                send("lua_mem", 0.4)
+                send('lua_run "print(\'SBOX_LUA_TEST_RUN\', Vector(1,2,3):Length())"', 0.5)
+                send('lua_run "local function f() error(\'SBOX_LUA_TEST_RUN_ERROR\') end f()"', 0.5)
+                send(
+                    'lua_run "local hit=false; hook.Add(\'Think\',\'sbox_lua_test_loop\', '
+                    'function() if not hit then hit=true; while true do end end end)"',
+                    1.5,
+                )
+                send('lua_run "hook.Remove(\'Think\',\'sbox_lua_test_loop\')"', 0.4)
+                send('lua_run "while true do end"', 1.0)
+                send(
+                    'lua_run "timer.Simple(0.1, function() '
+                    'print(\'SBOX_LUA_TEST_TIMER_AFTER_HANG\') end)"',
+                    0.8,
+                )
+                send('lua_run "print(\'SBOX_LUA_TEST_AFTER_HANG\', 7*7)"', 0.5)
+                send("lua_mem", 0.4)
+                send("quit", 0.5)
                 proc.wait(timeout=args.timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
@@ -206,16 +292,54 @@ def main() -> int:
         errors.append("bit library is not available")
     if "SBOX_LUA_TEST_QANGLE len=5 norm=1" not in text:
         errors.append("QAngle Length/Normalize check failed")
+    if "SBOX_LUA_TEST_GLOBALS server=true client=false curt=number positive=true" not in text:
+        errors.append("SERVER/CLIENT/CurTime globals check failed")
+    if not re.search(r"SBOX_LUA_TEST_QUERY all=true class=true all_count=\d+ class_count=\d+", text):
+        errors.append("ents.GetAll/FindByClass did not return the created entity")
     if "SBOX_LUA_TEST_ENT valid=true class=info_target pos=Vector(1.000, 2.000, 3.000)" not in text:
         errors.append("ents.Create/Vector API check failed")
+    if "SBOX_LUA_TEST_REMOVED class=info_target valid=true" not in text:
+        errors.append("EntityRemoved hook did not fire with a valid entity")
     if "SBOX_LUA_TEST_PROP valid=true" not in text:
         errors.append("ents.SpawnProp failed")
     if "SBOX_LUA_TEST_MOVE pos=Vector(-180.000, 0.000, 60.000) ang=QAngle(0.000, 45.000, 0.000)" not in text:
         errors.append("entity transform API check failed")
     if "SBOX_LUA_TEST_BAD nil=true" not in text:
         errors.append("invalid SpawnProp model did not return nil")
-    if "hook failed" in text:
-        errors.append("a Lua hook raised an error")
+    if "SBOX_LUA_TEST_TIMER_SIMPLE curt=true" not in text:
+        errors.append("timer.Simple did not fire")
+    if "SBOX_LUA_TEST_TIMER_REPEAT n=3" not in text:
+        errors.append("timer.Create did not fire three times")
+    if "SBOX_LUA_TEST_TIMER_REMOVE before=true after=false" not in text:
+        errors.append("timer.Remove/Exists check failed")
+    if "SBOX_LUA_TEST_TIMER_OK" not in text:
+        errors.append("a timer error stopped the following timer")
+    if not re.search(
+        r"SBOX_LUA_TEST_TIMER_ERROR\s*\nstack traceback:\s*\n\s*\[C\]: in function 'error'",
+        text,
+    ):
+        errors.append("timer error did not include a full stack trace")
+    if not re.search(
+        r"SBOX_LUA_TEST_HOOK_ERROR\s*\nstack traceback:\s*\n\s*\[C\]: in function 'error'"
+        r".*zz_sbox_lua_test\.lua:\d+: in function 'inner'",
+        text,
+        re.S,
+    ):
+        errors.append("hook error did not include a full stack trace")
+    if not re.search(
+        r"SBOX_LUA_TEST_RUN_ERROR\s*\nstack traceback:\s*\n\s*\[C\]: in function 'error'"
+        r"\s*\n\s*lua_run:1: in function 'f'",
+        text,
+    ):
+        errors.append("lua_run error did not include a full stack trace")
+    if text.count("instruction limit exceeded") < 2:
+        errors.append("watchdog did not interrupt both the hook and lua_run loops")
+    if not re.search(r"SBOX_LUA_TEST_AFTER_HANG\s+49", text):
+        errors.append("Lua state was not usable after an infinite loop")
+    if "SBOX_LUA_TEST_TIMER_AFTER_HANG" not in text:
+        errors.append("timers did not run after an infinite loop")
+    if len(re.findall(r"lua_mem: current [0-9.]+ KB \([0-9.]+ MB\), peak [0-9.]+ MB, limit 256 MB", text)) < 2:
+        errors.append("lua_mem did not report memory usage")
 
     m = re.search(r"SBOX_LUA_TEST_RUN\s+([0-9.]+)", text)
     if m:
