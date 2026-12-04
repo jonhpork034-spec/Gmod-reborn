@@ -1,3 +1,23 @@
+# Gmod-reborn (Sandbox)
+
+One-command checkout and build:
+
+```sh
+git clone https://github.com/jonhpork034-spec/Gmod-reborn.git
+cd Gmod-reborn
+./setup.sh
+```
+
+`setup.sh` clones the matching engine
+(`jonhpork034-spec/Gmod-reborn-engine`), initializes submodules, builds
+Jolt/LuaJIT, builds both game libraries and the engine, and deploys the engine
+binaries into `../game_build`. The game assets (maps/models/sounds) are not
+source code; place them in `game_build/sandbox` or set `XASH_GAME_BUILD`.
+
+The original upstream SDK documentation follows.
+
+---
+
 # Half-Life SDK for GoldSource and Xash3D [![Build Status](https://github.com/FWGS/hlsdk-portable/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/FWGS/hlsdk-portable/actions/workflows/build.yml) [![Windows Build Status](https://ci.appveyor.com/api/projects/status/github/FWGS/hlsdk-portable?svg=true)](https://ci.appveyor.com/project/a1batross/hlsdk-portable)
 
 Half-Life SDK for GoldSource & Xash3D with some bugfixes.
