@@ -358,6 +358,7 @@ static void SBox_LuaBindGlobals( void )
 	sboxlua::BindEnts( lua );
 	sboxlua::BindTimers( lua );
 	sboxlua::BindScriptSync( lua );
+	sboxlua::BindNetChannel( lua );
 }
 
 // ------------------------------------------------------------------ loading
@@ -421,6 +422,7 @@ static void SBox_LuaLoadAutorun( void )
 void SBox_Lua_Shutdown( void )
 {
 	sboxlua::ShutdownTimers( );
+	sboxlua::ShutdownNetChannel( );
 	sboxlua::ShutdownScriptSync( );
 
 	if( sboxlua::g_Traceback.valid( ))

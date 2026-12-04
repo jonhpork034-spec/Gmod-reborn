@@ -306,6 +306,10 @@ typedef struct cl_enginefuncs_s
 
 	// added in 2019 update, not documented yet
 	int             (*pfnFilteredClientCmd)( const char *cmd );
+
+	// Sandbox native binary Lua networking
+	void		(*pfnLuaNetRegister)( void (*pfnReceive)( const void *pData, int iBytes ) );
+	qboolean	(*pfnLuaNetSend)( const void *pData, int iBytes, qboolean bReliable );
 } cl_enginefunc_t;
 
 #define CLDLL_INTERFACE_VERSION	7

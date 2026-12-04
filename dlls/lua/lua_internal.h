@@ -120,6 +120,7 @@ namespace sboxlua
 	void BindEnts( sol::state &lua );
 	void BindTimers( sol::state &lua );
 	void BindScriptSync( sol::state &lua );
+	void BindNetChannel( sol::state &lua );
 
 	// Server -> client script registry and LuaSync transport.
 	void AutoRegisterScripts( void );
@@ -128,6 +129,10 @@ namespace sboxlua
 	void OnPlayerDisconnectedSync( edict_t *pEdict );
 	void ResendScripts( void );
 	void ShutdownScriptSync( void );
+
+	// Native binary Lua networking (svc_luanet / clc_luanet).
+	void SyncNetworkStringsToClient( edict_t *pEdict );
+	void ShutdownNetChannel( void );
 
 	// Server frame / lifecycle callbacks.
 	void TickTimers( double now );

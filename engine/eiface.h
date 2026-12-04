@@ -271,6 +271,10 @@ typedef struct enginefuncs_s
 
 	// added in 8279
 	edict_t* (*pfnPEntityOfEntIndexAllEntities)( int iEntIndex );
+
+	// Sandbox native binary Lua networking
+	void		(*pfnLuaNetRegister)( void (*pfnReceive)( edict_t *pClient, const void *pData, int iBytes ) );
+	qboolean	(*pfnLuaNetSend)( edict_t *pClient, const void *pData, int iBytes, qboolean bReliable );
 } enginefuncs_t;
 // ONLY ADD NEW FUNCTIONS TO THE END OF THIS STRUCT.  INTERFACE VERSION IS FROZEN AT 138
 	

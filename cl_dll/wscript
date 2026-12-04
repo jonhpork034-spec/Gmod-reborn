@@ -42,7 +42,8 @@ def build(bld):
 		'lua/lua_cl_core.cpp',
 		'lua/lua_cl_math.cpp',
 		'lua/lua_cl_hooks.cpp',
-		'lua/lua_cl_timers.cpp']
+		'lua/lua_cl_timers.cpp',
+		'lua/lua_cl_netchan.cpp']
 
 	libs += ['vgui']
 

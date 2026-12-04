@@ -475,6 +475,8 @@ namespace sboxlua
 		if( !IsActive( ) || !pEdict || pEdict->free || !gpGlobals )
 			return;
 
+		SyncNetworkStringsToClient( pEdict );
+
 		uint64_t key = ClientKey( pEdict );
 		ScriptClient &client = s_Clients[key];
 

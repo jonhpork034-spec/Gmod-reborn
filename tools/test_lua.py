@@ -160,6 +160,92 @@ AddCSLuaFile()
 print("SBOX_REALM_SHARED server=" .. tostring(SERVER) .. " client=" .. tostring(CLIENT))
 if SERVER then
 	AddCSLuaFile("sbox_test_pkg/cl_big_include.lua")
+	util.AddNetworkString("sbox_net_ping")
+	util.AddNetworkString("sbox_net_pong")
+	util.AddNetworkString("sbox_net_big")
+	util.AddNetworkString("sbox_net_trunc")
+	util.AddNetworkString("sbox_net_flood")
+
+	local unreg_ok = pcall(function() net.Start("sbox_net_not_registered") end)
+	print("SBOX_NET_UNREG ok=" .. tostring(unreg_ok))
+
+	local net_ent = ents.Create("info_target", Vector(11, 22, 33))
+	if net_ent then
+		net_ent:SetModel("models/props/fridge.mdl")
+	end
+
+	net.Receive("sbox_net_ping", function(len, ply)
+		local b = net.ReadBit()
+		local bl = net.ReadBool()
+		local i5 = net.ReadInt(5)
+		local u13 = net.ReadUInt(13)
+		local f = net.ReadFloat()
+		local d = net.ReadDouble()
+		local s = net.ReadString()
+		local raw = net.ReadData(4)
+		local v = net.ReadVector()
+		local a = net.ReadAngle()
+		local ent = net.ReadEntity()
+		local tbl = net.ReadTable()
+
+		local s_ok = (s == "hi\0zero")
+		local d_ok = (raw == "\1\0\2\255")
+		local ent_ok = (ent ~= nil and ent:IsValid() and net_ent ~= nil and ent:GetIndex() == net_ent:GetIndex())
+		local tbl_ok = (tbl and tbl.a == 1 and tbl.nested and tbl.nested.z == "ok" and tbl.nested.vec and tbl.nested.vec.x == 7)
+		print("SBOX_NET_SRV_RX len=" .. tostring(len) ..
+			" ply=" .. tostring(ply and ply:IsValid()) ..
+			" b=" .. tostring(b) ..
+			" bl=" .. tostring(bl) ..
+			" i5=" .. tostring(i5) ..
+			" u13=" .. tostring(u13) ..
+			" f=" .. string.format("%.2f", f) ..
+			" d=" .. string.format("%.5f", d) ..
+			" s=" .. tostring(s_ok) ..
+			" raw=" .. tostring(d_ok) ..
+			" v=" .. tostring(v) ..
+			" a=" .. tostring(a) ..
+			" ent=" .. tostring(ent_ok) ..
+			" tbl=" .. tostring(tbl_ok))
+
+		net.Start("sbox_net_pong")
+		net.WriteString("srv\0pong")
+		net.WriteUInt(u13 + 1, 13)
+		net.WriteEntity(net_ent)
+		net.WriteTable({ reply = true, sub = { k = 42 } })
+		net.Send(ply)
+
+		-- Send > 8 KB packet to exercise engine fragmentation & reassembly
+		local big_str = string.rep("A", 9000)
+		net.Start("sbox_net_big")
+		net.WriteString(big_str)
+		net.Broadcast()
+
+		-- Truncated packet safety check (receiver reads past payload end)
+		net.Start("sbox_net_trunc")
+		net.WriteUInt(5, 8)
+		net.Send(ply)
+	end)
+
+	local flood_rx = 0
+	net.Receive("sbox_net_flood", function(len, ply)
+		flood_rx = flood_rx + 1
+	end)
+
+	hook.Add("PlayerSpawn", "sbox_net_init", function(ply)
+		timer.Simple(0.8, function()
+			local target = nil
+			for _, e in ipairs(ents.FindByClass("player")) do
+				if e and e:IsValid() then target = e break end
+			end
+			if not target then return end
+			net.Start("sbox_net_pong")
+			net.WriteString("init\0ent")
+			net.WriteUInt(77, 13)
+			net.WriteEntity(net_ent)
+			net.WriteTable({ init = true, sub = { k = 9 } })
+			net.Send(target)
+		end)
+	end)
 end
 """
 
@@ -200,6 +286,52 @@ end)
 timer.Simple(0.15, function()
 	print("SBOX_CL_TIMER curt=" .. tostring(CurTime() > 0))
 end)
+
+local cl_unreg_ok = pcall(function() net.Start("sbox_net_not_registered") end)
+print("SBOX_CL_NET_UNREG ok=" .. tostring(cl_unreg_ok))
+
+local ping_sent = false
+net.Receive("sbox_net_pong", function(len)
+	local s = net.ReadString()
+	local u = net.ReadUInt(13)
+	local ent = net.ReadEntity()
+	local tbl = net.ReadTable()
+
+	if s == "init\0ent" and not ping_sent then
+		ping_sent = true
+		print("SBOX_CL_NET_INIT ent=" .. tostring(ent ~= nil and ent:IsValid()) .. " u=" .. tostring(u))
+
+		net.Start("sbox_net_ping")
+		net.WriteBit(true)
+		net.WriteBool(false)
+		net.WriteInt(-7, 5)
+		net.WriteUInt(5001, 13)
+		net.WriteFloat(1.5)
+		net.WriteDouble(3.14159)
+		net.WriteString("hi\0zero")
+		net.WriteData("\1\0\2\255", 4)
+		net.WriteVector(Vector(1, 2, 3))
+		net.WriteAngle(QAngle(10, 20, 30))
+		net.WriteEntity(ent)
+		net.WriteTable({ a = 1, nested = { z = "ok", vec = Vector(7, 8, 9) } })
+		net.SendToServer()
+	elseif s == "srv\0pong" then
+		local ok = (ent ~= nil and ent:IsValid() and (u == 5002 or u == 101) and tbl and tbl.reply == true and tbl.sub and tbl.sub.k == 42)
+		print("SBOX_CL_NET_PONG ok=" .. tostring(ok) .. " len=" .. tostring(len))
+	end
+end)
+
+net.Receive("sbox_net_big", function(len)
+	local big = net.ReadString()
+	print("SBOX_CL_NET_BIG len=" .. tostring(#big) .. " match=" .. tostring(big == string.rep("A", 9000)))
+end)
+
+net.Receive("sbox_net_trunc", function(len)
+	local a = net.ReadUInt(8)
+	local b = net.ReadUInt(32)
+	local c = net.ReadString()
+	print("SBOX_CL_NET_TRUNC a=" .. tostring(a) .. " b=" .. tostring(b) .. " c_empty=" .. tostring(c == ""))
+end)
 """
 
 BIG_INCLUDE_SCRIPT = (
@@ -215,7 +347,11 @@ lua_run_cl "print('SBOX_CL_RUN', Vector(3,4,0):Length(), QAngle(0,0,0):Forward()
 lua_run_cl "local function f() error('SBOX_CL_RUN_ERROR') end f()"
 lua_run_cl "while true do end"
 lua_run_cl "print('SBOX_CL_AFTER_HANG', 6*7)"
+lua_run_cl "for i=1,350 do net.Start('sbox_net_flood') net.WriteString('spam') net.SendToServer() end"
+wait 500
 lua_reload_cl
+wait 500
+lua_run_cl "net.Start('sbox_net_ping') net.WriteBit(false) net.WriteBool(true) net.WriteInt(-3,5) net.WriteUInt(100,13) net.WriteFloat(2.5) net.WriteDouble(2.71828) net.WriteString('hi\\0zero') net.WriteData('\\1\\0\\2\\255',4) net.WriteVector(Vector(4,5,6)) net.WriteAngle(QAngle(1,2,3)) net.WriteEntity(nil) net.WriteTable({a=1,nested={z='ok',vec=Vector(7,8,9)}}) net.SendToServer()"
 wait 500
 lua_mem_cl
 quit
@@ -555,6 +691,24 @@ def run_client_test(engine: Path, game_build: Path, game_dir: Path, args: argpar
         errors.append("lua_reload_cl did not re-run synced client scripts")
     if len(re.findall(r"lua_mem_cl: current [0-9.]+ KB \([0-9.]+ MB\), peak [0-9.]+ MB, limit 256 MB", text)) < 2:
         errors.append("lua_mem_cl did not report memory usage")
+    if "SBOX_NET_UNREG ok=false" not in text:
+        errors.append("server net.Start did not reject unregistered string")
+    if "[lua_cl] SBOX_CL_NET_UNREG ok=false" not in text:
+        errors.append("client net.Start did not reject unregistered string")
+    if "[lua_cl] SBOX_CL_NET_INIT ent=true u=77" not in text:
+        errors.append("client did not receive initial entity over net")
+    if "SBOX_NET_SRV_RX" not in text or "i5=-7 u13=5001 f=1.50 d=3.14159 s=true raw=true" not in text or "ent=true tbl=true" not in text:
+        errors.append("server net.Receive roundtrip payload mismatch")
+    if "[lua_cl] SBOX_CL_NET_PONG ok=true" not in text:
+        errors.append("client net.Receive pong payload mismatch")
+    if "[lua_cl] SBOX_CL_NET_BIG len=9000 match=true" not in text:
+        errors.append("client >8KB fragmented net message failed")
+    if "[lua_cl] SBOX_CL_NET_TRUNC a=5 b=0 c_empty=true" not in text:
+        errors.append("client truncated net read safety check failed")
+    if "LuaNet: rate-limiting" not in text:
+        errors.append("server LuaNet rate limiter did not trigger on flood")
+    if "i5=-3 u13=100 f=2.50 d=2.71828 s=true raw=true" not in text:
+        errors.append("net.* did not continue working after lua_reload_cl")
 
     if args.keep_log:
         info(f"client log: {log_path}")

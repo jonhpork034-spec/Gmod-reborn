@@ -213,6 +213,10 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
   `PlayerSpawn(ply)` в конце `CBasePlayer::Spawn`,
   `PlayerDisconnected(ply)` до очистки флагов и `EntityRemoved(ent)` в
   `UTIL_Remove` до `UpdateOnRemove()`/`FL_KILLME`.
+- Сеть: `util.AddNetworkString(name)`, `net.Start(name[, unreliable])`,
+  `net.Send(ply|table)`, `net.SendOmit(ply|table)`, `net.Broadcast()`,
+  `net.Receive(name, fn)`, `net.SendToServer()` (клиент) и весь набор
+  `net.Write*` / `net.Read*` (см. «Бинарный сетевой мост» ниже).
 - Ошибки в хуках, таймерах, `lua_run` и autorun ловятся через
   `sol::protected_function` с сохранённым `debug.traceback`; в консоль
   печатается полный стек (файл, строка, цепочка вызовов). Одна упавшая
@@ -229,6 +233,34 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
   серверный лог.
 - Handle сущности — только `(entindex, serialnumber)`, без `edict_t*` и
   `JPH::Body*`; валидность перепроверяется на каждом вызове.
+
+### Бинарный сетевой мост Lua (`svc_luanet` / `clc_luanet`)
+
+Транспорт live-в-движке, сериализация и `net.*` — в игровых библиотеках.
+
+- **Движок (`xash3d-fwgs`)**: `engine/common/luanet.c/.h`; опкоды
+  `svc_luanet = 54` / `clc_luanet = 6`; `pfnLuaNetRegister` / `pfnLuaNetSend`
+  в `enginefuncs_t` и `cl_enginefunc_t`. Фрагментация и сборка до 64 КБ,
+  надёжная/ненадёжная доставка, unicast/broadcast, token-bucket rate limiter
+  на входящих на сервере, сброс состояния при дисконнекте и `CL_ClearState`.
+  Формат кадра: `u16 msg_id, u8 part, u8 total, u32 size, u16 chunk_len`.
+- **Сериализация (`hlsdk-portable/game_shared/`)**: `lua_bitbuf.h`
+  (`sboxnet::BitWriter` / `BitReader`, без аллокаций на бит) и
+  `lua_net_shared.h` (общий для сервера/клиента `WriteLuaValue` / `ReadLuaValue`).
+  Поддержаны `Bit`, `Bool`, `Int`/`UInt` (1..32 бита), `Float`, `Double`,
+  `String` (с `\0`), `Data`, `Vector`, `Angle`, `Entity` (`index + serial`),
+  `Table` (глубина ≤ 16, элементов ≤ 4096, безопасный выход за границы буфера).
+- **Канал**: первые 6 байт полезной нагрузки — `u16 channelId` + `u32 lenInBits`;
+  `channelId == 0` — служебный канал синхронизации реестра
+  (`util.AddNetworkString`, `ResetAll`, точная длина в битах).
+- **API**: серверный `dlls/lua/lua_netchan.cpp`, клиентский
+  `cl_dll/lua/lua_cl_netchan.cpp`: `util.AddNetworkString` /
+  `NetworkStringToID` / `NetworkIDToString`, `net.Start(name[, unreliable])`,
+  `net.Send` / `SendOmit` / `Broadcast` / `SendToServer`, `net.Receive(name, cb)`,
+  все `net.Write*` / `net.Read*`. Коллбэки `net.Receive` идут через
+  `sol::protected_function` + `debug.traceback` + watchdog.
+- Клиентский handle сущности — `SBoxLuaClEntity` (`Entity`, index + serial),
+  прозрачно для `WriteEntity` / `ReadEntity` в обе стороны.
 
 ## Инварианты и подводные камни
 
@@ -278,4 +310,6 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
 категории и вкладка Tools. Jolt Physics spike (Этап 4) реализован:
 `physics_world.cpp` строит BSP-меш карты, симулирует пропы fixed-step и
 синхронизирует их с GoldSrc-трейсами; `sbox_physics 0` возвращает заглушку.
+Бинарный сетевой мост Lua (`svc_luanet` / `clc_luanet`, `BitWriter`/`BitReader`,
+`util.AddNetworkString` и `net.*`) реализован и покрыт `tools/test_lua.py`.
 Далее: наполнение Toolgun (Этап 3), сеть/персистентность (Этап 5).

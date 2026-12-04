@@ -377,7 +377,7 @@ static void SBox_LuaClBindGlobals( void )
 		return (float)SBox_LuaClNow( );
 	});
 
-	sboxluacl::BindMath( lua );
+	// Vector/QAngle are bound once by SBox_LuaClCreateState before this call.
 	sboxluacl::BindTimers( lua );
 }
 
@@ -557,6 +557,7 @@ namespace sboxluacl
 static void SBox_LuaClShutdownState( void )
 {
 	sboxluacl::ShutdownTimers( );
+	sboxluacl::ShutdownNetChannel( );
 
 	if( sboxluacl::g_Traceback.valid( ))
 		sboxluacl::g_Traceback.reset( );
@@ -592,6 +593,7 @@ static bool SBox_LuaClCreateState( void )
 	sboxluacl::BindMath( *sboxluacl::g_pState );
 	SBox_LuaClBindGlobals( );
 	SBox_LuaClBindScriptSync( *sboxluacl::g_pState );
+	sboxluacl::BindNetChannel( *sboxluacl::g_pState );
 
 	if( sboxluacl::g_Traceback.valid( ))
 		sboxluacl::g_Traceback.push( sboxluacl::State( ));
@@ -1087,11 +1089,14 @@ void SBox_LuaCl_Init( void )
 
 	if( gEngfuncs.pfnHookUserMsg )
 		gEngfuncs.pfnHookUserMsg( SBOX_LUASYNC_MESSAGE, SBox_LuaClUserMessage );
+
+	sboxluacl::RegisterNetHook( );
 }
 
 void SBox_LuaCl_OnConnect( void )
 {
 	SBox_LuaClShutdownState( );
+	sboxluacl::ResetNetRegistry( );
 
 	sboxluacl::s_PendingScripts.clear( );
 	sboxluacl::s_ReceivedScripts.clear( );
@@ -1109,6 +1114,7 @@ void SBox_LuaCl_OnConnect( void )
 void SBox_LuaCl_Shutdown( void )
 {
 	SBox_LuaClShutdownState( );
+	sboxluacl::ResetNetRegistry( );
 
 	sboxluacl::s_PendingScripts.clear( );
 	sboxluacl::s_ReceivedScripts.clear( );

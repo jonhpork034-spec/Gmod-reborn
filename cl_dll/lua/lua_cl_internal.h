@@ -109,6 +109,11 @@ namespace sboxluacl
 
 	void BindMath( sol::state &lua );
 	void BindTimers( sol::state &lua );
+	void BindNetChannel( sol::state &lua );
+
+	void RegisterNetHook( void );
+	void ResetNetRegistry( void );
+	void ShutdownNetChannel( void );
 
 	void TickTimers( double now );
 	void ShutdownTimers( void );
