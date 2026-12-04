@@ -16,3 +16,14 @@ void SBox_LuaCl_Shutdown( void );
 void SBox_LuaCl_Frame( double time );
 void SBox_LuaCl_Paint( float time );
 bool SBox_LuaCl_IsActive( void );
+
+// 2D surface / GUI bridge (sol-free).
+void SBox_LuaCl_SetInPaint( bool inPaint );
+void SBox_LuaCl_ResetScissor( void );
+bool SBox_LuaCl_GuiScreenClicker( void );
+bool SBox_LuaCl_GuiContextMenuOpen( void );
+void SBox_LuaCl_GuiRawLook( float relyaw, float relpitch );
+void SBox_LuaCl_InputKeyEvent( int down, int keynum );
+void SBox_LuaCl_GuiReset( void );
+void SBox_LuaCl_GuiSpawnMenu( bool open );
+void SBox_LuaCl_GuiContextMenu( bool open );

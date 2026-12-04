@@ -310,6 +310,13 @@ typedef struct cl_enginefuncs_s
 	// Sandbox native binary Lua networking
 	void		(*pfnLuaNetRegister)( void (*pfnReceive)( const void *pData, int iBytes ) );
 	qboolean	(*pfnLuaNetSend)( const void *pData, int iBytes, qboolean bReliable );
+
+	// Sandbox 2D image access for Lua surface/materials (PNG/TGA/BMP).
+	int		(*pfnPIC_Load)( const char *szPicName, const byte *ucRawImage, int ulRawImageSize, int flags );
+	int		(*pfnPIC_Width)( int hPic );
+	int		(*pfnPIC_Height)( int hPic );
+	void		(*pfnPIC_Set)( int hPic, int r, int g, int b, int a );
+	void		(*pfnPIC_DrawTrans)( int x, int y, int width, int height, const wrect_t *prc );
 } cl_enginefunc_t;
 
 #define CLDLL_INTERFACE_VERSION	7

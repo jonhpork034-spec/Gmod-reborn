@@ -384,13 +384,16 @@ Return 1 to allow engine to process the key, otherwise, act on it as needed
 */
 int DLLEXPORT HUD_Key_Event( int down, int keynum, const char *pszCurrentBinding )
 {
+	SBox_LuaCl_InputKeyEvent( down, keynum );
+
 	if( gHUD.m_SpawnMenu.HandleKey( down, keynum, pszCurrentBinding ))
 		return 0;
 
 	if( down )
 	{
 		WEAPON *pWep = gHUD.m_Ammo.GetCurrentWeapon( );
-		if( pWep && pWep->iId == WEAPON_PHYSGUN && !gHUD.m_SpawnMenu.IsOpen( ))
+		if( pWep && pWep->iId == WEAPON_PHYSGUN && !gHUD.m_SpawnMenu.IsOpen( ) &&
+		    !SBox_LuaCl_GuiScreenClicker( ) && !SBox_LuaCl_GuiContextMenuOpen( ))
 		{
 			if( keynum == K_MWHEELUP || ( pszCurrentBinding && !strcmp( pszCurrentBinding, "invprev" )))
 			{
@@ -918,12 +921,24 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 		VectorCopy( oldangles, cmd->viewangles );
 	}
 
+	// An open Lua UI owns the mouse: freeze the camera and suppress weapon
+	// attack/use, but keep WASD movement intact.
+	if( SBox_LuaCl_GuiScreenClicker( ) || SBox_LuaCl_GuiContextMenuOpen( ))
+	{
+		VectorCopy( oldangles, cmd->viewangles );
+		cmd->buttons &= ~( IN_ATTACK | IN_ATTACK2 | IN_USE );
+		cmd->impulse = 0;
+		cmd->weaponselect = 0;
+	}
+
 	{
 		static bool s_bPhysgunRotateLock = false;
 		static float s_flPhysgunLockAngles[3] = { 0.0f, 0.0f, 0.0f };
 		WEAPON *pWep = gHUD.m_Ammo.GetCurrentWeapon( );
 
-		if( g_iAlive && !gHUD.m_SpawnMenu.IsOpen( ) && pWep && pWep->iId == WEAPON_PHYSGUN &&
+		if( g_iAlive && !gHUD.m_SpawnMenu.IsOpen( ) &&
+		    !SBox_LuaCl_GuiScreenClicker( ) && !SBox_LuaCl_GuiContextMenuOpen( ) &&
+		    pWep && pWep->iId == WEAPON_PHYSGUN &&
 		    ( in_attack.state & 3 ) && ( in_use.state & 3 ))
 		{
 			if( !s_bPhysgunRotateLock )

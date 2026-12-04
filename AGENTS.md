@@ -173,6 +173,19 @@ cd ~/XASH/game_build
   `entity_state_t.basevelocity`). Флаг `EFLAG_SBOX_PROP` ставится сервером.
 - `hud_modern.cpp` — перекрестие меняет цвет и показывает скобки/дистанцию,
   пока физган держит луч; имя оружия — `PHYSGUN`.
+- `lua/lua_cl_surface.cpp` — тонкий мост `surface.*` / `draw.*` /
+  `Material` / `render.SetScissorRect`: `pfnFillRGBABlend` для прямоугольников,
+  `pTriAPI` (`TRI_POLYGON`) для линий/полигонов, `pfnPIC_Load`/`pfnPIC_DrawTrans`
+  (PNG/TGA/BMP; поля добавлены в `cl_enginefunc_t`) и `pfnSPR_*` (SPR),
+  `pfnDrawConsoleString` для текста.
+  Все `surface.Draw*` — no-op вне `HUDPaint`; шрифты идут через движковый
+  `DrawConsoleString` (внешний TTF-растеризатор не подключается).
+- `lua/lua_cl_gui.cpp` — `gui.EnableScreenClicker` / `IsScreenClickerVisible`,
+  виртуальный курсор из raw look (как Q-меню), `input.IsMouseDown` /
+  `input.IsKeyDown`, `GUIMousePressed/Released/Wheeled`,
+  `OnSpawnMenuOpen/Close`, `OnContextMenuOpen/Close`; UI блокирует камеру и
+  атаку в `CL_CreateMove`, но оставляет WASD. Состояние сбрасывается на
+  дисконнекте, смене карты и `lua_reload_cl`.
 
 ## Cvars и команды
 
@@ -192,7 +205,8 @@ cd ~/XASH/game_build
 
 Клиентский cvar: `sbox_metrics` (1 — показывать FPS/props/physics ms).
 
-Клиентские команды: `+spawnmenu` / `-spawnmenu` (Q), `gmod_undo` (Z),
+Клиентские команды: `+spawnmenu` / `-spawnmenu` (Q), `+menu` / `-menu`
+(alias), `+menu_context` / `-menu_context` (C), `gmod_undo` (Z),
 `gmod_cleanup`, `gmod_reload_spawnlist`.
 
 Серверные клиентские команды: `gmod_spawn <id>`, `gmod_spawn_npc <id>`,

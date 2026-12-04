@@ -274,6 +274,95 @@ print("SBOX_CL_BIT band=" .. tostring(bit.band(6, 3)))
 print("SBOX_CL_CURTIME type=" .. type(CurTime()) .. " nonneg=" .. tostring(CurTime() >= 0))
 print("SBOX_CL_TRAVERSAL=" .. tostring(pcall(include, "../../secret.lua")))
 
+print("SBOX_SURFACE_API " .. tostring(surface ~= nil) .. " " .. tostring(draw ~= nil) ..
+	" " .. tostring(gui ~= nil) .. " " .. tostring(input ~= nil) ..
+	" scr=" .. tostring(surface and surface.ScrW > 0) .. "x=" .. tostring(surface and surface.ScrH > 0))
+
+local col = Color(10, 20, 30, 40)
+print("SBOX_SURFACE_COLOR " .. tostring(col.r == 10 and col.g == 20 and col.b == 30 and col.a == 40))
+
+local surf_mat = Material("sprites/laserbeam.spr")
+print("SBOX_SURFACE_MAT valid=" .. tostring(surf_mat and surf_mat:IsValid()) ..
+	" w=" .. tostring(surf_mat and surf_mat:Width()) ..
+	" h=" .. tostring(surf_mat and surf_mat:Height()))
+
+local png_mat = Material("gfx/lambda.png")
+print("SBOX_SURFACE_PNG valid=" .. tostring(png_mat and png_mat:IsValid()) ..
+	" w=" .. tostring(png_mat and png_mat:Width()) ..
+	" h=" .. tostring(png_mat and png_mat:Height()))
+
+-- Draw calls outside HUDPaint must be safe no-ops.
+surface.SetDrawColor(255, 0, 0, 255)
+surface.DrawRect(0, 0, 10, 10)
+surface.DrawOutlinedRect(0, 0, 10, 10, 2)
+surface.DrawLine(0, 0, 10, 10)
+surface.DrawPoly({ { 0, 0 }, { 10, 0 }, { 5, 10 } })
+surface.SetMaterial(surf_mat)
+surface.DrawTexturedRect(0, 0, 10, 10)
+surface.DrawTexturedRectUV(0, 0, 10, 10, 0, 0, 1, 1)
+local surface_font = surface.CreateFont("sbox_test", { size = 16, shadow = true })
+surface.SetFont(surface_font)
+surface.SetTextColor(255, 255, 255, 255)
+surface.SetTextPos(0, 0)
+surface.DrawText("outside")
+local text_w, text_h = surface.GetTextSize("outside")
+print("SBOX_SURFACE_OUTSIDE tw=" .. tostring(text_w > 0) .. " th=" .. tostring(text_h > 0))
+draw.NoTexture()
+local draw_outside_ok = pcall(draw.RoundedBox, 0, 0, 20, 20, 4, Color(1, 2, 3, 4))
+print("SBOX_DRAW_OUTSIDE ok=" .. tostring(draw_outside_ok))
+
+print("SBOX_GUI_INIT visible=" .. tostring(gui.IsScreenClickerVisible()))
+gui.EnableScreenClicker(true)
+local mx, my = gui.MousePos()
+print("SBOX_GUI_ON visible=" .. tostring(gui.IsScreenClickerVisible()) ..
+	" pos=" .. tostring(mx >= 0 and my >= 0) ..
+	" mx=" .. tostring(gui.MouseX() >= 0) .. " my=" .. tostring(gui.MouseY() >= 0))
+gui.EnableScreenClicker(false)
+print("SBOX_GUI_OFF visible=" .. tostring(gui.IsScreenClickerVisible()))
+print("SBOX_INPUT mouse=" .. tostring(input.IsMouseDown(1)) .. " key=" .. tostring(input.IsKeyDown(65)))
+
+local surface_painted = false
+hook.Add("HUDPaint", "sbox_surface_test", function()
+	if surface_painted then
+		return
+	end
+	surface_painted = true
+
+	surface.SetDrawColor(10, 20, 30, 220)
+	surface.DrawRect(10, 10, 40, 20)
+	surface.DrawOutlinedRect(10, 10, 40, 20, 2)
+	surface.DrawLine(10, 10, 50, 30)
+	surface.DrawPoly({ { 10, 40 }, { 30, 40 }, { 20, 60 } })
+
+	surface.SetMaterial(Material("sprites/laserbeam.spr"))
+	surface.DrawTexturedRect(60, 10, 16, 16)
+	surface.DrawTexturedRectUV(60, 30, 16, 16, 0, 0, 1, 1)
+	surface.SetMaterial(Material("gfx/lambda.png"))
+	surface.DrawTexturedRect(60, 50, 32, 32)
+	surface.DrawTexturedRectUV(100, 50, 32, 32, 0, 0, 1, 1)
+
+	surface.SetFont(surface.CreateFont("sbox_test", { size = 16, shadow = true }))
+	surface.SetTextColor(255, 255, 255, 255)
+	surface.SetTextPos(80, 10)
+	surface.DrawText("SBOX_SURFACE_TEXT")
+	draw.SimpleText("SBOX_DRAW_TEXT", surface.CreateFont("sbox_test", { size = 16 }),
+		80, 30, Color(255, 255, 0, 255), TEXT_ALIGN_LEFT)
+	draw.SimpleTextOutlined("SBOX_DRAW_OUTLINE", surface.CreateFont("sbox_test", { size = 16 }),
+		80, 50, Color(255, 255, 255, 255), TEXT_ALIGN_LEFT, Color(0, 0, 0, 255))
+	draw.RoundedBox(10, 80, 70, 100, 6, Color(20, 30, 40, 200))
+	draw.NoTexture()
+
+	render.SetScissorRect(0, 0, 200, 200, true)
+	render.SetScissorRect(0, 0, 200, 200, false)
+
+	print("SBOX_SURFACE_PAINT ok=true")
+end)
+
+hook.Add("OnSpawnMenuOpen", "sbox_surface_test", function() print("SBOX_HOOK_SPAWN_OPEN") end)
+hook.Add("OnSpawnMenuClose", "sbox_surface_test", function() print("SBOX_HOOK_SPAWN_CLOSE") end)
+hook.Add("OnContextMenuOpen", "sbox_surface_test", function() print("SBOX_HOOK_CONTEXT_OPEN") end)
+hook.Add("OnContextMenuClose", "sbox_surface_test", function() print("SBOX_HOOK_CONTEXT_CLOSE") end)
+
 include("sbox_test_pkg/cl_big_include.lua")
 print("SBOX_CL_BIG_SUM=" .. tostring(SBOX_BIG_INCLUDE_SUM))
 
@@ -359,6 +448,14 @@ BIG_INCLUDE_SCRIPT = (
 )
 
 CLIENT_EXEC_CFG = """wait 2500
++menu
+wait 200
++menu
+wait 200
++menu_context
+wait 200
+-menu_context
+wait 200
 lua_mem_cl
 lua_run_cl "print('SBOX_CL_RUN', Vector(3,4,0):Length(), QAngle(0,0,0):Forward())"
 lua_run_cl "local function f() error('SBOX_CL_RUN_ERROR') end f()"
@@ -732,6 +829,32 @@ def run_client_test(engine: Path, game_build: Path, game_dir: Path, args: argpar
         errors.append("client net.Receive len is not byte length (expected 4)")
     if "[lua_cl] SBOX_CL_NET_HUGE empty=true badbits=true" not in text:
         errors.append("net.ReadData/net.ReadInt bounds check failed")
+    if "SBOX_SURFACE_API true true true true scr=truex=true" not in text:
+        errors.append("surface/draw/gui/input API missing")
+    if "SBOX_SURFACE_COLOR true" not in text:
+        errors.append("Color() helper failed")
+    if "SBOX_SURFACE_MAT valid=true" not in text:
+        errors.append("Material(path) failed to load")
+    if "SBOX_SURFACE_PNG valid=true" not in text:
+        errors.append("Material(PNG) failed to load")
+    if "SBOX_SURFACE_OUTSIDE tw=true th=true" not in text:
+        errors.append("surface text sizing outside HUDPaint failed")
+    if "SBOX_DRAW_OUTSIDE ok=true" not in text:
+        errors.append("draw.* outside HUDPaint was not a safe no-op")
+    if "SBOX_GUI_INIT visible=false" not in text:
+        errors.append("gui screen clicker did not start hidden")
+    if "SBOX_GUI_ON visible=true pos=true mx=true my=true" not in text:
+        errors.append("gui screen clicker / mouse position failed")
+    if "SBOX_GUI_OFF visible=false" not in text:
+        errors.append("gui screen clicker did not disable")
+    if "SBOX_INPUT mouse=false key=false" not in text:
+        errors.append("input.IsMouseDown/IsKeyDown query failed")
+    if "[lua_cl] SBOX_SURFACE_PAINT ok=true" not in text:
+        errors.append("surface draw inside HUDPaint failed")
+    if "[lua_cl] SBOX_HOOK_SPAWN_OPEN" not in text or "[lua_cl] SBOX_HOOK_SPAWN_CLOSE" not in text:
+        errors.append("spawn menu open/close hooks did not fire")
+    if "[lua_cl] SBOX_HOOK_CONTEXT_OPEN" not in text or "[lua_cl] SBOX_HOOK_CONTEXT_CLOSE" not in text:
+        errors.append("context menu open/close hooks did not fire")
     if "net.WriteString: string too long" not in text and "net.SendToServer: write error, message not sent" not in text:
         errors.append("net.WriteString oversize did not abort the message")
     if "net.SendToServer: unreliable payload too large" not in text:

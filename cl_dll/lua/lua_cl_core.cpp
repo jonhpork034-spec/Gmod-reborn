@@ -556,6 +556,7 @@ namespace sboxluacl
 // ------------------------------------------------------------------ state
 static void SBox_LuaClShutdownState( void )
 {
+	SBox_LuaCl_GuiReset( );
 	sboxluacl::ShutdownTimers( );
 	sboxluacl::ShutdownNetChannel( );
 
@@ -594,6 +595,8 @@ static bool SBox_LuaClCreateState( void )
 	SBox_LuaClBindGlobals( );
 	SBox_LuaClBindScriptSync( *sboxluacl::g_pState );
 	sboxluacl::BindNetChannel( *sboxluacl::g_pState );
+	sboxluacl::BindSurface( *sboxluacl::g_pState );
+	sboxluacl::BindGui( *sboxluacl::g_pState );
 
 	if( sboxluacl::g_Traceback.valid( ))
 		sboxluacl::g_Traceback.push( sboxluacl::State( ));
@@ -1097,6 +1100,8 @@ void SBox_LuaCl_Init( void )
 		gEngfuncs.pfnAddCommand( "lua_mem_cl", SBox_LuaClMemCmd );
 	}
 
+	sboxluacl::InitGuiCommands( );
+
 	if( gEngfuncs.pfnHookUserMsg )
 		gEngfuncs.pfnHookUserMsg( SBOX_LUASYNC_MESSAGE, SBox_LuaClUserMessage );
 
@@ -1165,7 +1170,10 @@ void SBox_LuaCl_Paint( float time )
 	if( !sboxluacl::IsActive( ))
 		return;
 
+	SBox_LuaCl_SetInPaint( true );
 	sboxluacl::RunHook( "HUDPaint" );
+	SBox_LuaCl_SetInPaint( false );
+	SBox_LuaCl_ResetScissor( );
 }
 
 bool SBox_LuaCl_IsActive( void )

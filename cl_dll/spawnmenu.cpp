@@ -7,6 +7,7 @@
 //
 // Widgets live in cl_dll/ui/ and scale from the screen resolution.
 
+#include "sandbox_lua_cl.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -180,6 +181,8 @@ int CHudSpawnMenu::Init( void )
 
 	gEngfuncs.pfnAddCommand( "+spawnmenu", Cmd_Toggle );
 	gEngfuncs.pfnAddCommand( "-spawnmenu", Cmd_Noop );
+	gEngfuncs.pfnAddCommand( "+menu", Cmd_Toggle );
+	gEngfuncs.pfnAddCommand( "-menu", Cmd_Noop );
 	gEngfuncs.pfnAddCommand( "gmod_undo", Cmd_Undo );
 	gEngfuncs.pfnAddCommand( "gmod_cleanup", Cmd_Cleanup );
 	gEngfuncs.pfnAddCommand( "gmod_reload_spawnlist", Cmd_Reload );
@@ -453,6 +456,7 @@ void CHudSpawnMenu::Open( void )
 
 	m_bOpen = true;
 	m_bRawLook = false;
+	SBox_LuaCl_GuiSpawnMenu( true );
 	m_List.scroll = 0;
 	m_flCursorX = ScreenWidth * 0.5f;
 	m_flCursorY = ScreenHeight * 0.5f;
@@ -463,8 +467,13 @@ void CHudSpawnMenu::Open( void )
 
 void CHudSpawnMenu::Close( void )
 {
+	bool wasOpen = m_bOpen;
+
 	m_bOpen = false;
 	m_bSearchFocus = false;
+
+	if( wasOpen )
+		SBox_LuaCl_GuiSpawnMenu( false );
 }
 
 void CHudSpawnMenu::SetStatus( const char *text )

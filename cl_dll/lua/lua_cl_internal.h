@@ -110,6 +110,9 @@ namespace sboxluacl
 	void BindMath( sol::state &lua );
 	void BindTimers( sol::state &lua );
 	void BindNetChannel( sol::state &lua );
+	void BindSurface( sol::state &lua );
+	void BindGui( sol::state &lua );
+	void InitGuiCommands( void );
 
 	void RegisterNetHook( void );
 	void ResetNetRegistry( void );
@@ -120,6 +123,7 @@ namespace sboxluacl
 	void ShutdownTimers( void );
 
 	void RunHook( const char *event );
+	void RunHook( const char *event, int arg );
 
 	// Script VFS populated from LuaSync batches.
 	bool ReadReceivedScript( const std::string &relative, std::string &code );

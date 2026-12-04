@@ -127,4 +127,93 @@ if type(raw_include) == "function" then
 		end
 	end
 end
+
+-- Shared value helpers. Color has both named and positional fields so scripts
+-- can use either style.
+TEXT_ALIGN_LEFT = 0
+TEXT_ALIGN_CENTER = 1
+TEXT_ALIGN_RIGHT = 2
+
+function Color(r, g, b, a)
+	r = r or 255
+	g = g or 255
+	b = b or 255
+	a = a or 255
+	return { r = r, g = g, b = b, a = a, [1] = r, [2] = g, [3] = b, [4] = a }
+end
+
+if CLIENT and surface then
+	local function rgba(color)
+		if not color then
+			return 255, 255, 255, 255
+		end
+		return color.r or color[1] or 255,
+			color.g or color[2] or 255,
+			color.b or color[3] or 255,
+			color.a or color[4] or 255
+	end
+
+	draw = draw or {}
+
+	function draw.NoTexture()
+		surface.SetMaterial(nil)
+	end
+
+	function draw.SimpleText(text, font, x, y, color, align)
+		surface.SetFont(font)
+		local r, g, b, a = rgba(color)
+		surface.SetTextColor(r, g, b, a)
+
+		local w, h = surface.GetTextSize(tostring(text or ""))
+		if align == TEXT_ALIGN_CENTER then
+			x = x - w * 0.5
+		elseif align == TEXT_ALIGN_RIGHT then
+			x = x - w
+		end
+
+		surface.SetTextPos(x, y)
+		surface.DrawText(tostring(text or ""))
+		return w, h
+	end
+
+	function draw.SimpleTextOutlined(text, font, x, y, color, align, outline)
+		local r, g, b, a = rgba(outline or Color(0, 0, 0, 255))
+		surface.SetTextColor(r, g, b, a)
+
+		local w, h = surface.GetTextSize(tostring(text or ""))
+		local dx = x
+		if align == TEXT_ALIGN_CENTER then
+			dx = x - w * 0.5
+		elseif align == TEXT_ALIGN_RIGHT then
+			dx = x - w
+		end
+
+		surface.SetTextPos(dx + 1, y + 1)
+		surface.DrawText(tostring(text or ""))
+		surface.SetTextPos(dx - 1, y - 1)
+		surface.DrawText(tostring(text or ""))
+
+		return draw.SimpleText(text, font, x, y, color, align)
+	end
+
+	function draw.RoundedBox(x, y, w, h, radius, color)
+		local r, g, b, a = rgba(color)
+		surface.SetDrawColor(r, g, b, a)
+
+		radius = math.max(0, math.min(radius or 0, w * 0.5, h * 0.5))
+		if radius <= 0 then
+			surface.DrawRect(x, y, w, h)
+			return
+		end
+
+		surface.DrawRect(x + radius, y, w - radius * 2, h)
+		surface.DrawRect(x, y + radius, w, h - radius * 2)
+		surface.DrawPoly({
+			{ x, y + radius }, { x + radius, y },
+			{ x + w - radius, y }, { x + w, y + radius },
+			{ x + w, y + h - radius }, { x + w - radius, y + h },
+			{ x + radius, y + h }, { x, y + h - radius },
+		})
+	end
+end
 )LUA";

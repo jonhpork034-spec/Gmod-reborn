@@ -36,4 +36,15 @@ namespace sboxluacl
 		std::string context = std::string( event ) + " hook";
 		CallProtected( context.c_str( ), run, event );
 	}
+
+	void RunHook( const char *event, int arg )
+	{
+		sol::protected_function run;
+
+		if( !GetHookRun( run ))
+			return;
+
+		std::string context = std::string( event ) + " hook";
+		CallProtected( context.c_str( ), run, event, arg );
+	}
 }

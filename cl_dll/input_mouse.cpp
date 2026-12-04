@@ -1,3 +1,4 @@
+#include "sandbox_lua_cl.h"
 #include "input_mouse.h"
 #include "exportdef.h"
 #include "hud.h"
@@ -23,6 +24,14 @@ extern "C"  void DLLEXPORT IN_ClientMoveEvent( float forwardmove, float sidemove
 
 extern "C" void DLLEXPORT IN_ClientLookEvent( float relyaw, float relpitch )
 {
+	// Lua UI (screen clicker / context menu) owns the mouse; use the same raw
+	// look deltas as the spawn menu to drive its virtual cursor.
+	if( SBox_LuaCl_GuiScreenClicker( ) || SBox_LuaCl_GuiContextMenuOpen( ))
+	{
+		SBox_LuaCl_GuiRawLook( relyaw, relpitch );
+		return;
+	}
+
 	// While the spawn menu is open the view is frozen; route the raw look
 	// delta (before sensitivity/acceleration) into the virtual cursor.
 	if( gHUD.m_SpawnMenu.IsOpen( ))
