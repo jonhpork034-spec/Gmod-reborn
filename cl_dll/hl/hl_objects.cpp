@@ -17,6 +17,8 @@
 #include "../cl_util.h"
 #include "../demo.h"
 
+#include <math.h>
+
 #include "demo_api.h"
 #include "const.h"
 #include "entity_state.h"
@@ -33,12 +35,27 @@ extern BEAM *pBeam2;
 extern TEMPENTITY *pFlare;	// Vit_amiN: egon's energy flare
 void HUD_GetLastOrg( float *org );
 
+// Must match physgun_beam_e on the server.
+enum
+{
+	PHYSGUN_BEAM_OFF = 0,
+	PHYSGUN_BEAM_SEARCH = 1,
+	PHYSGUN_BEAM_HOLD = 2,
+	PHYSGUN_BEAM_FREEZE = 3
+};
+
 struct PhysgunBeamState
 {
-	int	active;
+	int	mode;
 	int	targetEnt;
+	int	distance;
+	int	tension;
 	vec3_t	endPos;
+	vec3_t	localOffset;
 	float	lastTime;
+	float	flashUntil;
+	float	tensionSmooth;
+	int	lastMode;
 };
 
 static PhysgunBeamState g_PhysgunBeams[33];
@@ -47,22 +64,69 @@ int __MsgFunc_PhysgunBeam( const char *pszName, int iSize, void *pbuf )
 {
 	BEGIN_READ( pbuf, iSize );
 	int playerIdx = READ_BYTE( );
-	int active = READ_BYTE( );
+	int mode = READ_BYTE( );
 	int targetEnt = READ_SHORT( );
+	int distance = READ_SHORT( );
+	int tension = READ_BYTE( );
 	float x = READ_COORD( );
 	float y = READ_COORD( );
 	float z = READ_COORD( );
+	float ox = READ_COORD( );
+	float oy = READ_COORD( );
+	float oz = READ_COORD( );
 
 	if( playerIdx >= 1 && playerIdx <= 32 )
 	{
-		g_PhysgunBeams[playerIdx].active = active;
-		g_PhysgunBeams[playerIdx].targetEnt = targetEnt;
-		g_PhysgunBeams[playerIdx].endPos[0] = x;
-		g_PhysgunBeams[playerIdx].endPos[1] = y;
-		g_PhysgunBeams[playerIdx].endPos[2] = z;
-		g_PhysgunBeams[playerIdx].lastTime = gEngfuncs.GetClientTime( );
+		PhysgunBeamState *st = &g_PhysgunBeams[playerIdx];
+		float now = gEngfuncs.GetClientTime( );
+
+		if( mode == PHYSGUN_BEAM_FREEZE && st->lastMode != PHYSGUN_BEAM_FREEZE )
+			st->flashUntil = now + 0.14f;
+
+		if( mode != st->lastMode )
+			st->tensionSmooth = tension / 255.0f;
+
+		st->mode = mode;
+		st->lastMode = mode;
+		st->targetEnt = targetEnt;
+		st->distance = distance;
+		st->tension = tension;
+		st->endPos[0] = x;
+		st->endPos[1] = y;
+		st->endPos[2] = z;
+		st->localOffset[0] = ox;
+		st->localOffset[1] = oy;
+		st->localOffset[2] = oz;
+		st->lastTime = now;
 	}
 	return 1;
+}
+
+static void Physgun_TraceLocalSearch( int localIdx, vec3_t outEnd )
+{
+	vec3_t angles, forward, src, end;
+	pmtrace_t tr;
+
+	gEngfuncs.GetViewAngles( angles );
+	HUD_GetLastOrg( src );
+	AngleVectors( angles, forward, NULL, NULL );
+	VectorMA( src, 2048.0f, forward, end );
+
+	gEngfuncs.pEventAPI->EV_SetUpPlayerPrediction( false, true );
+	gEngfuncs.pEventAPI->EV_PushPMStates( );
+	gEngfuncs.pEventAPI->EV_SetSolidPlayers( localIdx - 1 );
+	gEngfuncs.pEventAPI->EV_SetTraceHull( 2 );
+	gEngfuncs.pEventAPI->EV_PlayerTrace( src, end, PM_STUDIO_BOX, -1, &tr );
+	gEngfuncs.pEventAPI->EV_PopPMStates( );
+
+	VectorCopy( tr.endpos, outEnd );
+}
+
+static void Physgun_BeamPoint( int startEnt, const float *end, int beamModel,
+	float width, float amp, float brightness, float speed, float r, float g, float b )
+{
+	gEngfuncs.pEfxAPI->R_BeamEntPoint( startEnt, (float *)end, beamModel,
+		0.025f, width, amp, brightness, speed, 0, 0, r, g, b );
 }
 
 static void UpdatePhysgunBeams( void )
@@ -79,33 +143,119 @@ static void UpdatePhysgunBeams( void )
 	for( int i = 1; i <= 32; i++ )
 	{
 		PhysgunBeamState *st = &g_PhysgunBeams[i];
-		if( st->active <= 0 )
+		bool flash = now < st->flashUntil;
+
+		if( st->mode <= 0 && !flash )
 			continue;
 
-		if( now - st->lastTime > 0.25f || now < st->lastTime - 1.0f )
+		if( now - st->lastTime > 0.25f && now >= st->flashUntil )
 		{
-			st->active = 0;
+			st->mode = PHYSGUN_BEAM_OFF;
+			st->lastMode = PHYSGUN_BEAM_OFF;
 			continue;
 		}
 
 		vec3_t end;
+		int mode = st->mode;
+
 		VectorCopy( st->endPos, end );
 
-		if( st->targetEnt > 0 )
+		// Held props: attach the beam to the actual grab point using the
+		// prop-local offset. The interpolated entity origin makes it smooth
+		// between the 30 Hz server updates.
+		if( mode == PHYSGUN_BEAM_HOLD && st->targetEnt > 0 )
 		{
 			cl_entity_t *target = gEngfuncs.GetEntityByIndex( st->targetEnt );
-			if( target && target->curstate.messagenum == local->curstate.messagenum )
-				VectorCopy( target->origin, end );
+
+			if( target && target->curstate.messagenum != 0 )
+			{
+				vec3_t forward, right, up;
+
+				AngleVectors( target->angles, forward, right, up );
+
+				for( int axis = 0; axis < 3; axis++ )
+				{
+					end[axis] = target->origin[axis] +
+						forward[axis] * st->localOffset[0] +
+						right[axis] * st->localOffset[1] +
+						up[axis] * st->localOffset[2];
+				}
+			}
 		}
 
-		int startEnt = ( i == local->index ) ? ( i | 0x1000 ) : i;
-		float r = ( st->active == 2 ) ? 0.20f : 0.15f;
-		float g = ( st->active == 2 ) ? 0.80f : 0.45f;
-		float b = 1.0f;
-		float amp = ( st->active == 2 ) ? 0.08f : 0.14f;
+		// The local search beam is traced every render frame instead of
+		// waiting for the next 30 Hz update.
+		if( mode == PHYSGUN_BEAM_SEARCH && i == local->index )
+			Physgun_TraceLocalSearch( i, end );
 
-		gEngfuncs.pEfxAPI->R_BeamEntPoint( startEnt, end, beamModel, 0.025f, 2.2f, amp, 0.85f, 45.0f, 0, 0, r, g, b );
+		if( flash )
+		{
+			float strength = ( st->flashUntil - now ) / 0.14f;
+			if( strength < 0.0f ) strength = 0.0f;
+
+			Physgun_BeamPoint( i == local->index ? ( i | 0x1000 ) : i, end, beamModel,
+				3.2f, 0.22f * strength, 0.95f, 45.0f, 0.90f, 0.98f, 1.0f );
+		}
+
+		if( mode <= 0 )
+			continue;
+
+		// FREEZE is a one-shot flash; the normal beam is drawn on the next
+		// SEARCH/HOLD update.
+		if( mode == PHYSGUN_BEAM_FREEZE )
+			continue;
+
+		float pulse = 0.85f + 0.15f * sinf( now * 20.0f );
+
+		if( mode == PHYSGUN_BEAM_HOLD )
+		{
+			st->tensionSmooth += ( st->tension / 255.0f - st->tensionSmooth ) * 0.25f;
+
+			float tension = st->tensionSmooth;
+			float r = 0.20f + 0.65f * tension;
+			float g = 0.85f + 0.12f * tension;
+			float b = 1.0f;
+			float amp = ( 0.055f + 0.060f * tension ) * pulse;
+			float width = 2.2f + 2.0f * tension;
+
+			int startEnt = ( i == local->index ) ? ( i | 0x1000 ) : i;
+
+			Physgun_BeamPoint( startEnt, end, beamModel, width, amp,
+				0.82f + 0.18f * tension, 45.0f + 110.0f * tension, r, g, b );
+
+			// Taut core: a thin white line that only appears when the prop
+			// lags behind the cursor and the spring is stretched.
+			if( tension > 0.12f )
+			{
+				Physgun_BeamPoint( startEnt, end, beamModel,
+					0.9f + 0.8f * tension, 0.015f, 1.0f,
+					60.0f + 150.0f * tension, 0.92f, 0.98f, 1.0f );
+			}
+
+			continue;
+		}
+
+		Physgun_BeamPoint( ( i == local->index ) ? ( i | 0x1000 ) : i, end, beamModel,
+			2.2f, 0.12f * pulse, 0.85f, 45.0f, 0.55f, 0.75f, 1.0f );
 	}
+}
+
+// HUD crosshair state for the local player. Returns 0 when idle.
+int Physgun_LocalBeamState( int *distance )
+{
+	cl_entity_t *local = gEngfuncs.GetLocalPlayer( );
+	if( !local )
+		return 0;
+
+	PhysgunBeamState *st = &g_PhysgunBeams[local->index];
+
+	if( distance )
+		*distance = st->distance;
+
+	if( st->mode != PHYSGUN_BEAM_OFF )
+		return st->mode;
+
+	return gEngfuncs.GetClientTime( ) < st->flashUntil ? PHYSGUN_BEAM_FREEZE : 0;
 }
 
 void UpdateBeams( void )

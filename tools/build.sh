@@ -72,6 +72,13 @@ if [ -f "$ROOT/game/skill.cfg" ]; then
 	install -m 644 "$ROOT/game/skill.cfg" "$GAME_DIR/skill.cfg"
 fi
 
+# The sandbox client smooths prop_sandbox entities itself and marks them with
+# an eflags bit. Stock delta.lst only transmits one eflags bit, so widen it to
+# a full byte for both the server and the client decoder.
+if [ -f "$ROOT/game/delta.lst" ]; then
+	install -m 644 "$ROOT/game/delta.lst" "$GAME_DIR/delta.lst"
+fi
+
 if [ "$SMOKE" -eq 0 ]; then
 	echo "==> smoke test skipped"
 	exit 0

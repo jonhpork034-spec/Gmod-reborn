@@ -4,10 +4,12 @@
 // physgun_controller.cpp so the Jolt migration does not touch this file.
 //
 // Controls:
-//  - LMB: grab prop_sandbox (unfreezes if frozen) and pull toward hold point
-//  - Mouse wheel: adjust hold distance
-//  - E (+use) + mouse move: rotate grabbed prop (client freezes camera)
-//  - RMB while holding: freeze prop in place (MOVETYPE_NONE)
+//  - LMB: grab prop_sandbox (unfreezes if frozen) and pull it toward the
+//    hold point with a mass-aware spring
+//  - Mouse wheel: adjust hold distance (works whenever the physgun is out)
+//  - E (+use) + mouse move: rotate the grabbed prop (client locks the camera)
+//  - RMB while holding: freeze the prop in place and release it; LMB can stay
+//    down to immediately grab the next prop
 
 #include "extdll.h"
 #include "util.h"
@@ -19,6 +21,11 @@
 
 #if !CLIENT_DLL
 extern int gmsgPhysgunBeam;
+
+// ~30 Hz is enough for remote clients; the local client predicts its own
+// beam endpoint and the endpoint of a held prop tracks the interpolated
+// entity, so the beam stays smooth between packets.
+#define PHYSGUN_BEAM_INTERVAL 0.03f
 #endif
 
 LINK_ENTITY_TO_CLASS( weapon_physgun, CPhysgun )
@@ -121,7 +128,8 @@ void CPhysgun::WeaponIdle( void )
 }
 
 #if !CLIENT_DLL
-void CPhysgun::SendBeamState( int active, int targetEnt, const Vector &endPos, bool force )
+void CPhysgun::SendBeamState( int mode, int targetEnt, const Vector &endPos,
+	const Vector &localOffset, int distance, int tension, bool force )
 {
 	if( !m_pPlayer )
 		return;
@@ -129,17 +137,27 @@ void CPhysgun::SendBeamState( int active, int targetEnt, const Vector &endPos, b
 	if( !force && gpGlobals->time < m_flNextBeamMsg )
 		return;
 
-	m_flNextBeamMsg = gpGlobals->time + 0.03f;
+	m_flNextBeamMsg = gpGlobals->time + PHYSGUN_BEAM_INTERVAL;
+
+	if( distance < 0 ) distance = 0;
+	if( distance > 4095 ) distance = 4095;
+	if( tension < 0 ) tension = 0;
+	if( tension > 255 ) tension = 255;
 
 	// Cosmetic 30 Hz stream: unreliable broadcast. Reliable MSG_ALL would
 	// retransmit stale beam states and can overflow netchan.message.
 	MESSAGE_BEGIN( MSG_BROADCAST, gmsgPhysgunBeam, NULL );
 		WRITE_BYTE( ENTINDEX( m_pPlayer->edict( )));
-		WRITE_BYTE( active );
+		WRITE_BYTE( mode );
 		WRITE_SHORT( targetEnt );
+		WRITE_SHORT( distance );
+		WRITE_BYTE( tension );
 		WRITE_COORD( endPos.x );
 		WRITE_COORD( endPos.y );
 		WRITE_COORD( endPos.z );
+		WRITE_COORD( localOffset.x );
+		WRITE_COORD( localOffset.y );
+		WRITE_COORD( localOffset.z );
 	MESSAGE_END( );
 }
 #endif

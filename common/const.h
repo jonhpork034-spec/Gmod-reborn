@@ -128,6 +128,7 @@
 // entity flags
 #define EFLAG_SLERP			1	// do studio interpolation of this entity
 #define EFLAG_FLESH_SOUND		2
+#define EFLAG_SBOX_PROP			4	// sandbox prop: client-side smooth/extrapolate
 
 //
 // temp entity events

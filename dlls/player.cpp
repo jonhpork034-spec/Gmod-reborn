@@ -3504,8 +3504,14 @@ void CBasePlayer::ImpulseCommands()
 {
 	TraceResult tr;// UNDONE: kill me! This is temporary for PreAlpha CDs
 
+	// E+LMB on the physgun rotates the held prop with a locked camera.
+	// Do not also trigger doors/buttons with that USE press.
+	bool physgunRotate = m_pActiveItem && m_pActiveItem->m_iId == WEAPON_PHYSGUN &&
+		( pev->button & ( IN_ATTACK | IN_USE )) == ( IN_ATTACK | IN_USE );
+
 	// Handle use events
-	PlayerUse();
+	if( !physgunRotate )
+		PlayerUse();
 
 	int iImpulse = (int)pev->impulse;
 	switch( iImpulse )

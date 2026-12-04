@@ -390,7 +390,7 @@ int DLLEXPORT HUD_Key_Event( int down, int keynum, const char *pszCurrentBinding
 	if( down )
 	{
 		WEAPON *pWep = gHUD.m_Ammo.GetCurrentWeapon( );
-		if( pWep && pWep->iId == WEAPON_PHYSGUN && ( in_attack.state & 3 ))
+		if( pWep && pWep->iId == WEAPON_PHYSGUN && !gHUD.m_SpawnMenu.IsOpen( ))
 		{
 			if( keynum == K_MWHEELUP || ( pszCurrentBinding && !strcmp( pszCurrentBinding, "invprev" )))
 			{
@@ -933,6 +933,12 @@ void DLLEXPORT CL_CreateMove( float frametime, struct usercmd_s *cmd, int active
 			}
 			gEngfuncs.SetViewAngles( s_flPhysgunLockAngles );
 			VectorCopy( s_flPhysgunLockAngles, oldangles );
+
+			// The server derives the rotation delta from the raw view angle,
+			// so movement would otherwise go where the hidden camera looks.
+			cmd->forwardmove = 0.0f;
+			cmd->sidemove = 0.0f;
+			cmd->upmove = 0.0f;
 		}
 		else
 		{

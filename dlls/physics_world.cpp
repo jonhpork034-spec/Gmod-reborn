@@ -58,10 +58,20 @@
 #define PHYS_MAX_EDICTS		2048
 #define PHYS_MAX_PROP_SHAPES	256
 
-#define PHYS_POSITION_GAIN	20.0f
-#define PHYS_MAX_LINEAR_SPEED	12.0f
-#define PHYS_ROTATION_GAIN	20.0f
-#define PHYS_MAX_ANGULAR_SPEED	12.0f
+// Physgun hold controller: a critically damped spring-damper applied as a
+// force. The old code hard-set the linear velocity every substep, which made
+// props stick to the cursor, ignore their mass and keep pushing through walls.
+#define PHYS_HOLD_STIFFNESS	200.0f	// 1/s^2
+#define PHYS_HOLD_DAMPING	28.0f	// 1/s (critically damped for 200)
+#define PHYS_HOLD_MAX_ACCEL	260.0f	// m/s^2
+#define PHYS_HOLD_MAX_SPEED	20.0f	// m/s
+#define PHYS_HOLD_REFERENCE_MASS	100.0f	// kg; heavier props lag behind
+#define PHYS_HOLD_MASS_SCALE_MIN	0.40f
+#define PHYS_HOLD_MASS_SCALE_MAX	1.30f
+#define PHYS_ROTATION_GAIN	22.0f
+#define PHYS_MAX_ANGULAR_SPEED	16.0f	// rad/s
+#define PHYS_MAX_ANGULAR_ACCEL	150.0f	// rad/s^2
+#define PHYS_HEAVY_ROTATE_SCALE	0.50f	// heavy props turn slower
 #define PHYS_IMPULSE_MAX_SPEED	20.0f
 
 namespace SBoxLayers
@@ -140,6 +150,7 @@ struct JoltBodyState
 	JPH::Quat	rotationTarget;
 	JPH::RVec3	spawnPosition;
 	int		recoveries;
+	float		mass;
 	bool		valid;
 	bool		frozen;
 	bool		held;
@@ -1425,19 +1436,30 @@ static void ApplyLinearControl( JoltBodyState *state )
 
 	JPH::BodyInterface &bi = s_pPhysics->GetBodyInterface( );
 	JPH::Vec3 delta = ToVec3( state->moveTarget - bi.GetPosition( state->id ));
-	JPH::Vec3 velocity = delta * PHYS_POSITION_GAIN;
+	JPH::Vec3 velocity = bi.GetLinearVelocity( state->id );
+	JPH::Vec3 accel = delta * PHYS_HOLD_STIFFNESS - velocity * PHYS_HOLD_DAMPING;
+	float accelLen = accel.Length( );
+
+	if( accelLen > PHYS_HOLD_MAX_ACCEL )
+		accel *= PHYS_HOLD_MAX_ACCEL / accelLen;
+
+	// AddForce instead of SetLinearVelocity keeps contacts and momentum:
+	// the prop swings, bumps into walls and heavy props accelerate slower.
+	float mass = state->mass > 0.01f ? state->mass : 1.0f;
+	float massScale = PHYS_HOLD_REFERENCE_MASS / mass;
+	if( massScale < PHYS_HOLD_MASS_SCALE_MIN ) massScale = PHYS_HOLD_MASS_SCALE_MIN;
+	if( massScale > PHYS_HOLD_MASS_SCALE_MAX ) massScale = PHYS_HOLD_MASS_SCALE_MAX;
+
+	bi.AddForce( state->id, accel * ( mass * massScale ));
+
 	float speed = velocity.Length( );
+	if( speed > PHYS_HOLD_MAX_SPEED )
+	{
+		velocity *= PHYS_HOLD_MAX_SPEED / speed;
+		bi.SetLinearVelocity( state->id, velocity );
+	}
 
-	if( speed > PHYS_MAX_LINEAR_SPEED )
-		velocity *= PHYS_MAX_LINEAR_SPEED / speed;
-	if( delta.LengthSq( ) < 1.0e-6f )
-		velocity = JPH::Vec3::sZero( );
-
-	bi.SetLinearVelocity( state->id, velocity );
 	bi.ActivateBody( state->id );
-
-	if( state->prop && state->prop->pev )
-		state->prop->pev->velocity = ToGold( velocity );
 }
 
 static void ApplyAngularControl( JoltBodyState *state )
@@ -1453,13 +1475,39 @@ static void ApplyAngularControl( JoltBodyState *state )
 
 	error.GetAxisAngle( axis, angle );
 
-	JPH::Vec3 velocity = axis * ( angle * PHYS_ROTATION_GAIN );
-	float speed = velocity.Length( );
+	JPH::Vec3 targetVelocity = axis * ( angle * PHYS_ROTATION_GAIN );
+	float targetSpeed = targetVelocity.Length( );
 
+	if( targetSpeed > PHYS_MAX_ANGULAR_SPEED )
+		targetVelocity *= PHYS_MAX_ANGULAR_SPEED / targetSpeed;
+	if( angle < 1.0e-4f )
+		targetVelocity = JPH::Vec3::sZero( );
+
+	// Heavy props keep more rotational inertia instead of spinning like a
+	// paper cup; the clamp keeps light debris from becoming uncontrollable.
+	float mass = state->mass > 0.01f ? state->mass : 1.0f;
+	float massScale = PHYS_HOLD_REFERENCE_MASS / mass;
+
+	if( massScale < PHYS_HEAVY_ROTATE_SCALE ) massScale = PHYS_HEAVY_ROTATE_SCALE;
+	if( massScale > 1.0f ) massScale = 1.0f;
+
+	targetVelocity *= massScale;
+
+	// Ramp the angular velocity instead of snapping to it: the prop has
+	// rotational inertia and does not fight contacts as hard.
+	JPH::Vec3 velocity = bi.GetAngularVelocity( state->id );
+	JPH::Vec3 delta = targetVelocity - velocity;
+	float maxDelta = PHYS_MAX_ANGULAR_ACCEL * PHYS_FIXED_DT;
+	float deltaLen = delta.Length( );
+
+	if( deltaLen > maxDelta )
+		delta *= maxDelta / deltaLen;
+
+	velocity += delta;
+
+	float speed = velocity.Length( );
 	if( speed > PHYS_MAX_ANGULAR_SPEED )
 		velocity *= PHYS_MAX_ANGULAR_SPEED / speed;
-	if( angle < 1.0e-4f )
-		velocity = JPH::Vec3::sZero( );
 
 	bi.SetAngularVelocity( state->id, velocity );
 	bi.ActivateBody( state->id );
@@ -1542,7 +1590,26 @@ static void SyncPropBodies( void )
 		// Sleeping bodies still need one final bounds sync, even if their
 		// transform no longer changes between frames.
 		if( !changed && state->boundsValid )
+		{
+			// Keep velocity/avelocity fresh even when the transform is
+			// unchanged: the client uses them to smooth prop motion and a
+			// stale value would make a stopped prop keep drifting.
+			if( state->frozen )
+			{
+				pProp->pev->velocity = g_vecZero;
+				pProp->pev->avelocity = g_vecZero;
+			}
+			else
+			{
+				JPH::Vec3 angular = bi.GetAngularVelocity( state->id );
+
+				pProp->pev->velocity = ToGold( bi.GetLinearVelocity( state->id ));
+				pProp->pev->avelocity = Vector( angular.GetX( ) * 57.29578f,
+					angular.GetY( ) * 57.29578f, angular.GetZ( ) * 57.29578f );
+			}
+
 			continue;
+		}
 
 		if( changed )
 		{
@@ -1819,6 +1886,7 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		state->hasMoveTarget = false;
 		state->hasRotationTarget = false;
 		state->boundsValid = false;
+		state->mass = 1.0f;
 		state->spawnPosition = ToJoltR( Vector( pProp->pev->origin ));
 		state->recoveries = 0;
 		s_BodyUsed[i] = true;
@@ -1856,6 +1924,19 @@ PhysBody *Phys_CreatePropBody( CPropSandbox *pProp )
 		state->id = s_pPhysics->GetBodyInterface( ).CreateAndAddBody( settings,
 			JPH::EActivation::Activate );
 		state->valid = !state->id.IsInvalid( );
+
+		if( state->valid )
+		{
+			JPH::BodyLockRead lock( s_pPhysics->GetBodyLockInterface( ), state->id );
+
+			if( lock.Succeeded( ))
+			{
+				const JPH::MotionProperties *motion = lock.GetBody( ).GetMotionProperties( );
+				float invMass = motion ? motion->GetInverseMass( ) : 0.0f;
+
+				state->mass = invMass > 1.0e-6f ? 1.0f / invMass : 1.0f;
+			}
+		}
 
 		if( !state->valid )
 		{
@@ -1982,7 +2063,6 @@ bool Phys_MoveProp( CPropSandbox *pProp, const Vector &vecTarget, float flDeltaT
 
 	state->hasMoveTarget = true;
 	state->moveTarget = ToJoltR( vecTarget );
-	ApplyLinearControl( state );
 	return true;
 }
 
@@ -2013,36 +2093,9 @@ void Phys_RotatePropAxis( CPropSandbox *pProp, const Vector &vecAxis, float flAn
 	JPH::Quat delta = JPH::Quat::sRotation( axis, flAngleRadians );
 	state->rotationTarget = ( delta * state->rotationTarget ).Normalized( );
 	state->hasRotationTarget = true;
-
-	ApplyAngularControl( state );
-}
-
-bool Phys_RotateProp( CPropSandbox *pProp, float flPitchDelta, float flYawDelta )
-{
-	if( !Phys_IsEnabled( ) || !s_bJoltReady || !pProp )
-		return false;
-
-	PhysBody *body = SBox_GetPropBody( pProp );
-	JoltBodyState *state = body ? (JoltBodyState *)body->impl : NULL;
-
-	if( !state || !state->valid || state->frozen )
-		return false;
-
-	const float d2r = 3.14159265f / 180.0f;
-
-	if( fabsf( flPitchDelta ) < 0.001f && fabsf( flYawDelta ) < 0.001f )
-	{
-		state->hasRotationTarget = false;
-		s_pPhysics->GetBodyInterface( ).SetAngularVelocity( state->id, JPH::Vec3::sZero( ));
-		return true;
-	}
-
-	if( fabsf( flYawDelta ) >= 0.001f )
-		Phys_RotatePropAxis( pProp, Vector( 0, 0, 1 ), flYawDelta * d2r );
-	if( fabsf( flPitchDelta ) >= 0.001f )
-		Phys_RotatePropAxis( pProp, Vector( 0, 1, 0 ), flPitchDelta * d2r );
-
-	return true;
+	// The angular PD controller runs from ApplyHeldControl() once per fixed
+	// step. Applying it here too would double the ramp and make the prop
+	// spin faster than the requested mouse delta.
 }
 
 void Phys_ApplyImpulse( CPropSandbox *pProp, const Vector &vecImpulse, const Vector &vecPoint )

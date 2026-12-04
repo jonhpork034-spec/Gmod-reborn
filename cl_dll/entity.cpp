@@ -26,6 +26,92 @@ extern vec3_t v_origin;
 
 int g_iAlive = 1;
 
+// Client-side smoothing for sandbox props.
+//
+// Jolt moves prop bodies every server tick, but the engine does not
+// interpolate non-player entities in singleplayer (cl.maxclients <= 1) and
+// MOVETYPE_NONE props are not interpolated in multiplayer either. Track when
+// the transform actually changed and extrapolate it with the velocity carried
+// by the extended entity delta (linear) and basevelocity (angular) fields.
+#define SBOX_SMOOTH_MAX 4096
+
+struct SBoxPropSmooth
+{
+	int	lastModel;
+	vec3_t	lastOrigin;
+	vec3_t	lastAngles;
+	float	lastMoveTime;
+	float	lastAngleTime;
+	bool	valid;
+};
+
+static SBoxPropSmooth g_SBoxPropSmooth[SBOX_SMOOTH_MAX];
+
+static void SBox_SmoothProp( struct cl_entity_s *ent )
+{
+	if( !ent || ent->index <= 0 || ent->index >= SBOX_SMOOTH_MAX )
+		return;
+	if( !( ent->curstate.eflags & EFLAG_SBOX_PROP ))
+		return;
+
+	SBoxPropSmooth *smooth = &g_SBoxPropSmooth[ent->index];
+	float now = gEngfuncs.GetClientTime( );
+	int model = ent->curstate.modelindex;
+
+	if( !smooth->valid || model != smooth->lastModel )
+	{
+		smooth->valid = true;
+		smooth->lastModel = model;
+		VectorCopy( ent->curstate.origin, smooth->lastOrigin );
+		VectorCopy( ent->curstate.angles, smooth->lastAngles );
+		smooth->lastMoveTime = now;
+		smooth->lastAngleTime = now;
+	}
+	else
+	{
+		// The server only advances prop bodies on physics ticks, while the
+		// client renders several frames between them. Track when the
+		// transform actually changed; msg_time updates every snapshot even
+		// when the transform did not.
+		float moveDist =
+			fabsf( ent->curstate.origin[0] - smooth->lastOrigin[0] ) +
+			fabsf( ent->curstate.origin[1] - smooth->lastOrigin[1] ) +
+			fabsf( ent->curstate.origin[2] - smooth->lastOrigin[2] );
+
+		if( moveDist > 0.001f )
+		{
+			VectorCopy( ent->curstate.origin, smooth->lastOrigin );
+			smooth->lastMoveTime = now;
+		}
+
+		float angleDist =
+			fabsf( ent->curstate.angles[0] - smooth->lastAngles[0] ) +
+			fabsf( ent->curstate.angles[1] - smooth->lastAngles[1] ) +
+			fabsf( ent->curstate.angles[2] - smooth->lastAngles[2] );
+
+		if( angleDist > 0.001f )
+		{
+			VectorCopy( ent->curstate.angles, smooth->lastAngles );
+			smooth->lastAngleTime = now;
+		}
+	}
+
+	float moveAge = now - smooth->lastMoveTime;
+	float angleAge = now - smooth->lastAngleTime;
+
+	if( moveAge < 0.0f ) moveAge = 0.0f;
+	if( moveAge > 0.05f ) moveAge = 0.05f;
+	if( angleAge < 0.0f ) angleAge = 0.0f;
+	if( angleAge > 0.05f ) angleAge = 0.05f;
+
+	// velocity is delivered by the extended entity delta; basevelocity
+	// carries avelocity for props (the engine ignores it for non-players).
+	VectorMA( ent->curstate.origin, moveAge, ent->curstate.velocity, ent->origin );
+
+	for( int i = 0; i < 3; i++ )
+		ent->angles[i] = ent->curstate.angles[i] + ent->curstate.basevelocity[i] * angleAge;
+}
+
 extern "C"
 {
 	int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname );
@@ -46,6 +132,10 @@ HUD_AddEntity
 */
 int DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *modelname )
 {
+	// Smooth sandbox props before the renderer (and the physgun beam) sees
+	// their transform. Works in singleplayer and multiplayer alike.
+	SBox_SmoothProp( ent );
+
 	switch( type )
 	{
 	case ET_NORMAL:

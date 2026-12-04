@@ -12,11 +12,15 @@
 #include "ammohistory.h"
 #include "parsemsg.h"
 
+// Defined in hl/hl_objects.cpp: current physgun beam mode for the local player.
+extern int Physgun_LocalBeamState( int *distance );
+
 static const char *ModernWeaponName( const char *name )
 {
 	if( !name || !name[0] )
 		return "UNARMED";
 
+	if( strstr( name, "physgun" ))   return "PHYSGUN";
 	if( strstr( name, "9mmhandgun" )) return "9MM PISTOL";
 	if( strstr( name, "python" ) || strstr( name, "357" )) return "PYTHON .357";
 	if( strstr( name, "9mmAR" ) || strstr( name, "9mmar" ) || strstr( name, "mp5" )) return "MP5 / 9MM AR";
@@ -210,12 +214,39 @@ void CHudModern::DrawCrosshair( void )
 	int dot = Q_max( 2, gUi.Px( 2 ));
 
 	int r = 230, g = 245, b = 235, a = 225;
+	int physgunDist = 0;
+	int physgunMode = Physgun_LocalBeamState( &physgunDist );
+
+	if( physgunMode == 2 )      { r = 80;  g = 235; b = 255; }
+	else if( physgunMode == 1 ) { r = 160; g = 205; b = 255; }
+	else if( physgunMode == 3 ) { r = 235; g = 250; b = 255; }
 
 	FillRGBA( cx - gap - len, cy - th / 2, len, th, r, g, b, a );
 	FillRGBA( cx + gap, cy - th / 2, len, th, r, g, b, a );
 	FillRGBA( cx - th / 2, cy - gap - len, th, len, r, g, b, a );
 	FillRGBA( cx - th / 2, cy + gap, th, len, r, g, b, a );
 	FillRGBA( cx - dot / 2, cy - dot / 2, dot, dot, r, g, b, 255 );
+
+	if( physgunMode != 0 )
+	{
+		// Corner brackets show that the physgun has a live beam.
+		int br = gap + len + gUi.Px( 4 );
+		int bl = gUi.Px( 7 );
+
+		FillRGBA( cx - br, cy - br, bl, th, r, g, b, 200 );
+		FillRGBA( cx - br, cy - br, th, bl, r, g, b, 200 );
+		FillRGBA( cx + br - bl, cy - br, bl, th, r, g, b, 200 );
+		FillRGBA( cx + br - th, cy - br, th, bl, r, g, b, 200 );
+		FillRGBA( cx - br, cy + br - th, bl, th, r, g, b, 200 );
+		FillRGBA( cx - br, cy + br - bl, th, bl, r, g, b, 200 );
+		FillRGBA( cx + br - bl, cy + br - th, bl, th, r, g, b, 200 );
+		FillRGBA( cx + br - th, cy + br - bl, th, bl, r, g, b, 200 );
+
+		char buf[16];
+		snprintf( buf, sizeof( buf ), "%d", physgunDist );
+		int tw = gUi.TextWidth( buf );
+		gUi.Text( cx - tw / 2, cy + br + gUi.Px( 3 ), buf, r, g, b );
+	}
 }
 
 void CHudModern::DrawStatus( int health, int armor )

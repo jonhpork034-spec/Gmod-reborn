@@ -17,6 +17,14 @@
 static int g_iPropCount[SBOX_MAX_PLAYERS];
 static int g_iPropTotal = 0;
 
+// GoldSrc fallback hold controller. Kept in the same units as the Jolt spring
+// in physics_world.cpp (40 units = 1 m): 200 1/s^2, 28 1/s, 20 m/s = 800 u/s.
+#define PHYSGUN_SPRING_STIFFNESS	200.0f
+#define PHYSGUN_SPRING_DAMPING		28.0f
+#define PHYSGUN_MAX_ACCEL		10400.0f
+#define PHYSGUN_MAX_SPEED		800.0f
+#define PHYSGUN_MAX_RELEASE_SPEED	1000.0f
+
 LINK_ENTITY_TO_CLASS( prop_sandbox, CPropSandbox )
 
 CPropSandbox *CPropSandbox::CreateProp( const SBoxModel *model, const Vector &origin, const Vector &angles, int ownerIndex )
@@ -236,23 +244,34 @@ void CPropSandbox::OnPhysgunMove( CBasePlayer *pPlayer, const Vector &vecTarget,
 {
 	(void)pPlayer;
 
-	Vector vecDelta = vecTarget - pev->origin;
-	float dist = vecDelta.Length( );
+	float dt = flDeltaTime;
+	if( dt < 0.0f )
+		dt = 0.0f;
+	if( dt > 0.05f )
+		dt = 0.05f;
 
-	if( dist < 0.5f )
+	Vector delta = vecTarget - pev->origin;
+	Vector accel = delta * PHYSGUN_SPRING_STIFFNESS - pev->velocity * PHYSGUN_SPRING_DAMPING;
+	float accelLen = accel.Length( );
+
+	if( accelLen > PHYSGUN_MAX_ACCEL )
+		accel = accel * ( PHYSGUN_MAX_ACCEL / accelLen );
+
+	if( dt > 0.0f )
 	{
-		pev->velocity = g_vecZero;
-		return;
+		Vector velocity = pev->velocity + accel * dt;
+		float speed = velocity.Length( );
+
+		if( speed > PHYSGUN_MAX_SPEED )
+			velocity = velocity * ( PHYSGUN_MAX_SPEED / speed );
+
+		pev->velocity = velocity;
 	}
 
-	Vector vel = vecDelta * 12.0f;
-	float speed = vel.Length( );
-	if( speed > 2000.0f )
-		vel = vel * ( 2000.0f / speed );
-
-	pev->velocity = vel;
 	pev->flags &= ~FL_ONGROUND;
-	Phys_MoveProp( this, vecTarget, flDeltaTime );
+
+	// Jolt drives the body itself; this call only updates its spring target.
+	Phys_MoveProp( this, vecTarget, dt );
 }
 
 void CPropSandbox::OnPhysgunRotate( CBasePlayer *pPlayer, float flPitchDelta, float flYawDelta )
@@ -308,9 +327,10 @@ void CPropSandbox::OnPhysgunRelease( CBasePlayer *pPlayer )
 	{
 		pev->movetype = MOVETYPE_TOSS;
 		pev->gravity = 1.0f;
+
 		float speed = pev->velocity.Length( );
-		if( speed > 1000.0f )
-			pev->velocity = pev->velocity * ( 1000.0f / speed );
+		if( speed > PHYSGUN_MAX_RELEASE_SPEED )
+			pev->velocity = pev->velocity * ( PHYSGUN_MAX_RELEASE_SPEED / speed );
 	}
 	if( wasHeld )
 		ALERT( at_console, "[physgun] released %s\n", STRING( pev->classname ));

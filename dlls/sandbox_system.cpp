@@ -1052,14 +1052,22 @@ static void SBox_SelfTestCmd( void )
 		SBox_SelfCheck( pProp->pev->velocity.Length( ) > 0.1f, "physgun moves prop", checks, failures );
 
 		// Pull it clear of the other selftest props so contacts do not mask
-		// the rotation test.
+		// the rotation test, then verify the spring actually moves the body.
 		for( int i = 0; i < 30; i++ )
 			Phys_Step( 1.0f / 60.0f );
 
+		// With Jolt the spring moves the body inside Phys_Step. The GoldSrc
+		// fallback is integrated by the engine between frames, so only assert
+		// convergence when the physics backend owns the transform.
+		if( Phys_IsEnabled( ))
+		{
+			SBox_SelfCheck( ( pProp->pev->origin - startOrigin ).Length( ) > 25.0f,
+				"physgun spring pulls prop", checks, failures );
+		}
+
 		float oldYaw = pProp->pev->angles.y;
 		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 45.0f );
-		// The controller calls rotate(0,0) on the next frame when the mouse
-		// stops; that must not cancel the requested rotation.
+		// A zero delta must not cancel the rotation requested above.
 		SBox_PropOnPhysgunRotate( pProp, NULL, 0.0f, 0.0f );
 		for( int i = 0; i < 6; i++ )
 			Phys_Step( 1.0f / 60.0f );

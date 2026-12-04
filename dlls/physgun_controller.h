@@ -2,7 +2,6 @@
 //
 // Owns all grab/move/rotate/freeze state. weapon_physgun.cpp stays a thin
 // weapon shell: entity registration, model/anim setup and delegation here.
-// Keeping this logic separate makes the Jolt migration a local change.
 
 #pragma once
 
@@ -27,9 +26,19 @@ enum physgun_anim_e
 	PHYSGUN_HOLSTER
 };
 
+// Beam modes understood by the client renderer.
+enum physgun_beam_e
+{
+	PHYSGUN_BEAM_OFF = 0,
+	PHYSGUN_BEAM_SEARCH = 1,
+	PHYSGUN_BEAM_HOLD = 2,
+	PHYSGUN_BEAM_FREEZE = 3
+};
+
 #define PHYSGUN_BEAM_SPRITE   "sprites/laserbeam.spr"
 #define PHYSGUN_SOUND_GRAB    "weapons/egon_windup2.wav"
 #define PHYSGUN_SOUND_DROP    "weapons/egon_off1.wav"
+#define PHYSGUN_SOUND_FREEZE  "weapons/egon_off1.wav"
 
 class CPhysgunController
 {
@@ -47,12 +56,19 @@ private:
 		const Vector &vecSrc, const Vector &vecDir, float flDeltaTime );
 	void DropDeadHandle( CPhysgun *pGun );
 
+	void UpdateRotation( CBasePlayer *pPlayer, CBaseEntity *pGrabbed );
+	void ComputeHoldTarget( const Vector &vecSrc, const Vector &vecDir,
+		const Vector &vecAngles, Vector &outTarget, Vector &outGrabPoint ) const;
+	void SendBeam( CPhysgun *pGun, int mode, int targetEnt, const Vector &endPos,
+		const Vector &localOffset, bool force, int tension = 0 );
+
 	EHANDLE	m_hGrabbed;
-	Vector	m_vecGrabOffset;
-	Vector	m_vecLockAngles;
+	Vector	m_vecGrabOffsetLocal;	// prop-local offset from origin to grab point
+	Vector	m_vecLastGrabPoint;	// world grab point for the freeze flash
+	Vector	m_vecLockAngles;	// camera angle captured when E+LMB starts
 	float	m_flHoldDistance;
+	float	m_flHoldDistanceTarget;
 	float	m_flLastUpdate;
-	bool	m_bBeamActive;
+	int	m_iBeamMode;
 	bool	m_bUsingRotate;
-	bool	m_bWaitRelease;
 };

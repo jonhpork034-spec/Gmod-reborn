@@ -1245,7 +1245,19 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
 
 	// This non-player entity is being moved by the game .dll and not the physics simulation system
 	//  make sure that we interpolate it's position on the client if it moves
-	if( !player &&
+	if( !player && FClassnameIs( &ent->v, "prop_sandbox" ))
+	{
+		// Jolt drives these bodies every tick, but the engine skips
+		// non-player interpolation in singleplayer and MOVETYPE_NONE
+		// entities in multiplayer. The client smooths them itself.
+		// entity_state_t has no avelocity field; carry it in basevelocity,
+		// which the engine ignores for non-player entities.
+		state->eflags |= EFLAG_SBOX_PROP;
+		state->basevelocity[0] = ent->v.avelocity[0];
+		state->basevelocity[1] = ent->v.avelocity[1];
+		state->basevelocity[2] = ent->v.avelocity[2];
+	}
+	else if( !player &&
 		 ent->v.animtime &&
 		 ent->v.velocity[0] == 0 && 
 		 ent->v.velocity[1] == 0 && 

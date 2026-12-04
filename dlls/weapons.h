@@ -1034,7 +1034,8 @@ public:
 private:
 	friend class CPhysgunController;
 #if !CLIENT_DLL
-	void SendBeamState( int active, int targetEnt, const Vector &endPos, bool force );
+	void SendBeamState( int mode, int targetEnt, const Vector &endPos,
+		const Vector &localOffset, int distance, int tension, bool force );
 #endif
 	CPhysgunController	m_Controller;
 	float			m_flNextBeamMsg;

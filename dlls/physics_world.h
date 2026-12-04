@@ -43,7 +43,6 @@ void Phys_DestroyPropBody( CPropSandbox *pProp );
 void Phys_SetPropHeld( CPropSandbox *pProp, bool held );
 void Phys_SetPropFrozen( CPropSandbox *pProp, bool frozen );
 bool Phys_MoveProp( CPropSandbox *pProp, const Vector &vecTarget, float flDeltaTime );
-bool Phys_RotateProp( CPropSandbox *pProp, float flPitchDelta, float flYawDelta );
 
 // Rotate a held prop around an arbitrary world-space axis. The angle is in
 // radians; the physgun uses the player's right vector for pitch and world Z
