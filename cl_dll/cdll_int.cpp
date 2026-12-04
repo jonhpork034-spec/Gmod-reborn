@@ -22,6 +22,7 @@
 #include "cl_util.h"
 #include "netadr.h"
 #include "parsemsg.h"
+#include "sandbox_lua_cl.h"
 
 #include "vgui_int.h"
 #include "vgui_TeamFortressViewport.h"
@@ -169,6 +170,8 @@ int DLLEXPORT Initialize( cl_enginefunc_t *pEnginefuncs, int iVersion )
 	gEngfuncs.pfnRegisterVariable( "cl_game_build_commit", g_VCSInfo_Commit, 0 );
 	gEngfuncs.pfnRegisterVariable( "cl_game_build_branch", g_VCSInfo_Branch, 0 );
 
+	SBox_LuaCl_Init( );
+
 	return 1;
 }
 
@@ -225,6 +228,7 @@ void DLLEXPORT HUD_Init( void )
 	InitInput();
 	gHUD.Init();
 	Scheme_Init();
+	SBox_LuaCl_OnConnect();
 }
 
 /*
@@ -239,6 +243,7 @@ redraw the HUD.
 int DLLEXPORT HUD_Redraw( float time, int intermission )
 {
 	gHUD.Redraw( time, intermission );
+	SBox_LuaCl_Paint( time );
 
 	return 1;
 }
@@ -286,6 +291,7 @@ Called by engine every frame that client .dll is loaded
 
 void DLLEXPORT HUD_Frame( double time )
 {
+	SBox_LuaCl_Frame( time );
 	GetClientVoiceMgr()->Frame(time);
 }
 

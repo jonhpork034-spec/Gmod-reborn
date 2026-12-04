@@ -13,6 +13,7 @@
 // rights reserved.
 
 #include "hud.h"
+#include "sandbox_lua_cl.h"
 #include "cl_util.h"
 #include "camera.h"
 extern "C"
@@ -1201,5 +1202,6 @@ void ShutdownInput( void )
 
 void DLLEXPORT HUD_Shutdown( void )
 {
+	SBox_LuaCl_Shutdown();
 	ShutdownInput();
 }

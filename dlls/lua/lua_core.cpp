@@ -1,8 +1,10 @@
 // Lua state lifecycle, sandbox setup, allocator, watchdog and console commands.
 
 #include "lua_internal.h"
+#include "lua_fs.h"
 #include "lua_math.h"
 #include "lua_ents.h"
+#include "lua_prelude.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,9 +26,9 @@ namespace sboxlua
 	sol::state	*g_pState = nullptr;
 	Allocator	g_Allocator;
 	sol::reference	g_Traceback;
+	std::string	g_LuaDir;
 
 	static int	s_InstructionDepth = 0;
-	static std::string s_LuaDir;
 
 	void Log( const char *fmt, ... )
 	{
@@ -135,28 +137,13 @@ namespace sboxlua
 static bool SBox_LuaResolveLuaDir( std::string &out )
 {
 	char gameDir[1024] = { 0 };
-	std::error_code ec;
-	fs::path root;
 
 	if( !g_engfuncs.pfnGetGameDir )
 		return false;
 
 	g_engfuncs.pfnGetGameDir( gameDir );
 
-	if( !gameDir[0] )
-		return false;
-
-	root = fs::path( gameDir );
-
-	if( root.is_relative( ))
-		root = fs::absolute( root, ec );
-
-	if( ec )
-		return false;
-
-	root = root.lexically_normal( );
-	out = ( root / "lua" ).lexically_normal( ).string( );
-	return true;
+	return sboxfs::ResolveLuaDir( gameDir, out );
 }
 
 static std::string SBox_LuaLuaPath( const std::string &dir )
@@ -298,8 +285,8 @@ static void SBox_LuaSandboxLibraries( void )
 
 	sol::table package = packageObj.as<sol::table>( );
 
-	package["path"] = SBox_LuaLuaPath( sboxlua::s_LuaDir ) + "/?.lua;" +
-		SBox_LuaLuaPath( sboxlua::s_LuaDir ) + "/?/init.lua";
+	package["path"] = SBox_LuaLuaPath( sboxlua::g_LuaDir ) + "/?.lua;" +
+		SBox_LuaLuaPath( sboxlua::g_LuaDir ) + "/?/init.lua";
 	package["cpath"] = "";
 	package["loadlib"] = sol::nil;
 
@@ -370,121 +357,8 @@ static void SBox_LuaBindGlobals( void )
 
 	sboxlua::BindEnts( lua );
 	sboxlua::BindTimers( lua );
+	sboxlua::BindScriptSync( lua );
 }
-
-// ------------------------------------------------------------------ prelude
-static const char *s_pLuaPrelude = R"LUA(
--- GMod-style value constructors: Vector(x,y,z) instead of Vector.new(...).
--- sol2 stores the constructor as the "new" member, so extend the existing
--- userdata metatable instead of replacing it.
-do
-	local vector_new = Vector.new
-	local qangle_new = QAngle.new
-	local vector_mt = getmetatable(Vector)
-	local qangle_mt = getmetatable(QAngle)
-	if vector_mt then
-		vector_mt.__call = function(_, ...) return vector_new(...) end
-	end
-	if qangle_mt then
-		qangle_mt.__call = function(_, ...) return qangle_new(...) end
-	end
-end
-
--- C++ retains a reference to debug.traceback for protected calls. The Lua
--- side needs it too so that one broken hook callback does not abort the rest.
-local traceback = __sbox_traceback
-__sbox_traceback = nil
-
-if type(traceback) ~= "function" then
-	traceback = function(err) return tostring(err) end
-end
-
-local registered = {}
-
-hook = hook or {}
-hook._registered = registered
-
-local function check(event, id, fn)
-	if type(event) ~= "string" or event == "" then
-		error("hook: event name must be a non-empty string", 3)
-	end
-	if type(id) ~= "string" or id == "" then
-		error("hook: id must be a non-empty string", 3)
-	end
-	if fn ~= nil and type(fn) ~= "function" then
-		error("hook: callback must be a function", 3)
-	end
-end
-
-function hook.Add(event, id, fn)
-	check(event, id, fn)
-	local list = registered[event]
-	if not list then
-		list = {}
-		registered[event] = list
-	end
-	for i = 1, #list do
-		if list[i].id == id then
-			list[i].fn = fn
-			return
-		end
-	end
-	list[#list + 1] = { id = id, fn = fn }
-end
-
-function hook.Remove(event, id)
-	local list = registered[event]
-	if not list then
-		return
-	end
-	for i = #list, 1, -1 do
-		if list[i].id == id then
-			table.remove(list, i)
-		end
-	end
-	if #list == 0 then
-		registered[event] = nil
-	end
-end
-
-function hook.Run(event, ...)
-	local list = registered[event]
-	if not list then
-		return
-	end
-	for i = 1, #list do
-		local entry = list[i]
-		local ok, err = xpcall(entry.fn, traceback, ...)
-		if not ok then
-			-- A broken Think hook runs every frame; report it at most once
-			-- per second instead of flooding the server console.
-			local now = sbox.curtime()
-			if not entry.last_error or now - entry.last_error >= 1.0 then
-				entry.last_error = now
-				sbox.log("[lua] hook " .. event .. "/" .. entry.id .. ": " .. tostring(err))
-			end
-		end
-	end
-end
-
-function hook.GetTable(event)
-	if event == nil then
-		return registered
-	end
-	return registered[event] or {}
-end
-
-local function sbox_print(...)
-	local parts = {}
-	for i = 1, select("#", ...) do
-		parts[i] = tostring(select(i, ...))
-	end
-	sbox.log(table.concat(parts, "\t"))
-end
-
-print = sbox_print
-Msg = sbox_print
-)LUA";
 
 // ------------------------------------------------------------------ loading
 namespace sboxlua
@@ -510,115 +384,44 @@ namespace sboxlua
 	}
 }
 
-static bool SBox_LuaReadFile( const fs::path &path, std::string &out )
+static void SBox_LuaRunFiles( const fs::path &root, const std::vector<std::string> &files )
 {
-	std::error_code ec;
-	fs::path root = fs::path( sboxlua::s_LuaDir );
-	fs::path resolved = fs::weakly_canonical( path, ec );
-
-	if( ec )
-		return false;
-
-	// Refuse symlinks that escape the mod's lua/ directory.
+	for( const std::string &relative : files )
 	{
-		fs::path canonRoot = fs::weakly_canonical( root, ec );
-		std::string rootStr;
-		std::string fileStr;
+		std::string code;
+		fs::path absolute;
 
-		if( ec )
-			return false;
-
-		rootStr = canonRoot.string( );
-		fileStr = resolved.string( );
-
-		if( fileStr.size( ) <= rootStr.size( ) ||
-		    fileStr.compare( 0, rootStr.size( ), rootStr ) != 0 )
-			return false;
-
-		if( fileStr[rootStr.size( )] != '/' && fileStr[rootStr.size( )] != '\\' )
-			return false;
-	}
-
-	uintmax_t size = fs::file_size( resolved, ec );
-
-	if( ec || size > 4 * 1024 * 1024 )
-	{
-		sboxlua::Log( "skipping %s: file too large or unreadable\n", path.string( ).c_str( ));
-		return false;
-	}
-
-	std::ifstream file( resolved, std::ios::binary );
-
-	if( !file )
-		return false;
-
-	out.assign( std::istreambuf_iterator<char>( file ), std::istreambuf_iterator<char>( ));
-	return true;
-}
-
-static void SBox_LuaCollectDir( const fs::path &dir, std::vector<fs::path> &files )
-{
-	std::error_code ec;
-	bool isDir = fs::is_directory( dir, ec );
-
-	if( ec || !isDir )
-		return;
-
-	for( fs::directory_iterator it( dir, ec ), end; it != end; it.increment( ec ))
-	{
-		if( ec )
-			break;
-
-		const fs::directory_entry &entry = *it;
-		std::error_code fileEc;
-		fs::path path = entry.path( );
-
-		if( !entry.is_regular_file( fileEc ) || fileEc )
+		if( !sboxfs::ReadExisting( root, relative, code, &absolute ))
+		{
+			sboxlua::Log( "failed to read %s\n", relative.c_str( ));
 			continue;
+		}
 
-		std::string ext = path.extension( ).string( );
-		std::transform( ext.begin( ), ext.end( ), ext.begin( ),
-			[]( unsigned char c ) { return (char)tolower( c ); });
-
-		if( ext == ".lua" )
-			files.push_back( path );
+		sboxlua::RunString( code, "@" + absolute.string( ));
 	}
 }
 
 static void SBox_LuaLoadAutorun( void )
 {
-	std::vector<fs::path> files;
-	fs::path luaDir( sboxlua::s_LuaDir );
+	fs::path luaDir( sboxlua::g_LuaDir );
+	std::vector<std::string> shared;
+	std::vector<std::string> server;
 
-	SBox_LuaCollectDir( luaDir / "autorun", files );
-	SBox_LuaCollectDir( luaDir / "autorun" / "server", files );
+	sboxfs::CollectLuaDir( luaDir, "autorun", shared );
+	sboxfs::CollectLuaDir( luaDir, "autorun/server", server );
 
-	std::sort( files.begin( ), files.end( ), []( const fs::path &a, const fs::path &b )
-	{
-		return a.string( ) < b.string( );
-	});
-
-	for( const fs::path &path : files )
-	{
-		std::string code;
-
-		if( !SBox_LuaReadFile( path, code ))
-		{
-			sboxlua::Log( "failed to read %s\n", path.string( ).c_str( ));
-			continue;
-		}
-
-		sboxlua::RunString( code, "@" + path.string( ));
-	}
+	SBox_LuaRunFiles( luaDir, shared );
+	SBox_LuaRunFiles( luaDir, server );
 
 	sboxlua::Log( "loaded %d autorun file(s) from %s\n",
-		(int)files.size( ), luaDir.string( ).c_str( ));
+		(int)( shared.size( ) + server.size( )), luaDir.string( ).c_str( ));
 }
 
 // ------------------------------------------------------------------ lifecycle
 void SBox_Lua_Shutdown( void )
 {
 	sboxlua::ShutdownTimers( );
+	sboxlua::ShutdownScriptSync( );
 
 	if( sboxlua::g_Traceback.valid( ))
 		sboxlua::g_Traceback.reset( );
@@ -630,7 +433,7 @@ void SBox_Lua_Shutdown( void )
 	}
 
 	sboxlua::g_Allocator = sboxlua::Allocator( );
-	sboxlua::s_LuaDir.clear( );
+	sboxlua::g_LuaDir.clear( );
 }
 
 void SBox_Lua_Start( void )
@@ -654,7 +457,7 @@ void SBox_Lua_Start( void )
 		return;
 	}
 
-	sboxlua::s_LuaDir = luaDir;
+	sboxlua::g_LuaDir = luaDir;
 	sboxlua::g_Allocator = sboxlua::Allocator( );
 	sboxlua::g_pState = new sol::state( sol::default_at_panic, &sboxlua::Alloc,
 		&sboxlua::g_Allocator );
@@ -684,7 +487,7 @@ void SBox_Lua_Start( void )
 
 	lua_setglobal( sboxlua::State( ), "__sbox_traceback" );
 
-	sboxlua::RunString( s_pLuaPrelude, "=sbox_prelude" );
+	sboxlua::RunString( s_pSBoxLuaPrelude, "=sbox_prelude" );
 
 	// Safety net: if the prelude failed before consuming the temporary
 	// traceback reference, scripts must still not be able to reach it.
@@ -692,6 +495,8 @@ void SBox_Lua_Start( void )
 	lua_setglobal( sboxlua::State( ), "__sbox_traceback" );
 
 	SBox_LuaLoadAutorun( );
+	sboxlua::AutoRegisterScripts( );
+	sboxlua::ResendScripts( );
 
 	sboxlua::Log( "state ready (%s, memory limit %d MB)\n",
 		LUAJIT_VERSION, (int)( sboxlua::kMemoryLimit / ( 1024 * 1024 )));
@@ -708,6 +513,7 @@ void SBox_Lua_Think( void )
 	if( !sboxlua::IsActive( ))
 		return;
 
+	sboxlua::TickScriptSync( );
 	sboxlua::TickTimers( gpGlobals ? gpGlobals->time : 0.0 );
 	sboxlua::RunHook( "Think" );
 }

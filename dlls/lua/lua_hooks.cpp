@@ -83,6 +83,7 @@ void SBox_Lua_PlayerSpawn( CBasePlayer *pPlayer )
 		return;
 
 	sboxlua::RunPlayerHook( "PlayerSpawn", pPlayer->edict( ));
+	sboxlua::OnPlayerSpawnSync( pPlayer->edict( ));
 }
 
 void SBox_Lua_PlayerDisconnected( CBasePlayer *pPlayer )
@@ -91,6 +92,7 @@ void SBox_Lua_PlayerDisconnected( CBasePlayer *pPlayer )
 		return;
 
 	sboxlua::RunPlayerHook( "PlayerDisconnected", pPlayer->edict( ));
+	sboxlua::OnPlayerDisconnectedSync( pPlayer->edict( ));
 }
 
 void SBox_Lua_EntityRemoved( edict_t *pEdict )

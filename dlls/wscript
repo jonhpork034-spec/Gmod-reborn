@@ -32,6 +32,7 @@ def build(bld):
 		'lua/lua_ents.cpp',
 		'lua/lua_hooks.cpp',
 		'lua/lua_timers.cpp',
+		'lua/lua_net.cpp',
 		'physgun_controller.cpp',
 		'weapon_physgun.cpp',
 		'physics_world.cpp',

@@ -38,7 +38,11 @@ def build(bld):
 	excluded_files = ['GameStudioModelRenderer_Sample.cpp',
 		'game_shared/voice_vgui_tweakdlg.cpp',
 		'game_shared/voice_gamemgr.cpp',
-		'game_shared/voice_status.cpp']
+		'game_shared/voice_status.cpp',
+		'lua/lua_cl_core.cpp',
+		'lua/lua_cl_math.cpp',
+		'lua/lua_cl_hooks.cpp',
+		'lua/lua_cl_timers.cpp']
 
 	libs += ['vgui']
 
@@ -91,6 +95,37 @@ def build(bld):
 	else:
 		install_path = bld.env.PREFIX
 
+	lua_root = bld.path.parent.find_node('3rdparty/lua/luajit/src')
+	lua_lib = lua_root.find_resource('libluajit.a') if lua_root else None
+	sol2_include = bld.path.parent.find_node('3rdparty/lua/sol2/include')
+	if not lua_root or not lua_lib or not sol2_include:
+		bld.fatal('LuaJIT/sol2 is missing. Run: tools/build_lua.sh '
+			'(requires CMake, builds LuaJIT 2.1 with GC64 and no FFI)')
+
+	sandbox_defines = list(defines) + [
+		'LUAJIT_ENABLE_GC64',
+		'SOL_NO_EXCEPTIONS',
+		'SOL_NO_RTTI',
+		'SOL_LUAJIT_FFI_DISABLED',
+	]
+	sandbox_cxxflags = [
+		'-std=c++17',
+		'-Wall', '-Wno-overloaded-virtual',
+		'-fno-rtti',
+		'-Wno-cast-align', '-Wno-stringop-overflow',
+	]
+
+	bld.env.append_unique( 'CXXFLAGS', sandbox_cxxflags )
+	bld.stlib(
+		source   = bld.path.ant_glob('lua/*.cpp'),
+		target   = 'sandbox_client_core',
+		features = 'cxx',
+		includes = includes + ['../3rdparty/lua/luajit/src',
+			'../3rdparty/lua/sol2/include'],
+		defines  = sandbox_defines,
+		use      = 'vcs_info',
+	)
+
 	bld.shlib(
 		source   = source,
 		target   = 'client' + bld.env.POSTFIX,
@@ -98,7 +133,9 @@ def build(bld):
 		features = 'c cxx fix_freevgui_link',
 		includes = includes,
 		defines  = defines,
-		use      = libs,
+		use      = libs + ['sandbox_client_core'],
+		lib      = ['luajit', 'pthread', 'dl', 'm'],
+		libpath  = [lua_root.abspath()],
 		install_path = install_path,
 		idx = bld.get_taskgen_count()
 	)

@@ -46,6 +46,7 @@ namespace sboxlua
 	extern sol::state	*g_pState;
 	extern Allocator	g_Allocator;
 	extern sol::reference	g_Traceback;
+	extern std::string	g_LuaDir;
 
 	inline bool IsActive( void )
 	{
@@ -118,6 +119,15 @@ namespace sboxlua
 	void BindMath( sol::state &lua );
 	void BindEnts( sol::state &lua );
 	void BindTimers( sol::state &lua );
+	void BindScriptSync( sol::state &lua );
+
+	// Server -> client script registry and LuaSync transport.
+	void AutoRegisterScripts( void );
+	void TickScriptSync( void );
+	void OnPlayerSpawnSync( edict_t *pEdict );
+	void OnPlayerDisconnectedSync( edict_t *pEdict );
+	void ResendScripts( void );
+	void ShutdownScriptSync( void );
 
 	// Server frame / lifecycle callbacks.
 	void TickTimers( double now );
