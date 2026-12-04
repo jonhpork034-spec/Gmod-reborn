@@ -3,6 +3,7 @@
 #include "lua_internal.h"
 #include "lua_ents.h"
 #include "lua_net_shared.h"
+#include "lua_net_bindings.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -150,16 +151,6 @@ namespace sboxlua
 		CallProtected( ctx.c_str( ), cb_it->second, (int)( payload_bits / 8 ), ply );
 
 		s_Reader = prev_reader;
-	}
-
-	static sboxnet::BitReader *RequireReader( const char *fn )
-	{
-		if( !s_Reader )
-		{
-			Log( "%s: called outside net.Receive callback\n", fn );
-			return nullptr;
-		}
-		return const_cast<sboxnet::BitReader *>( s_Reader );
 	}
 
 	static bool RequireWriter( const char *fn )
@@ -342,158 +333,8 @@ namespace sboxlua
 				s_Receivers[name] = fn.as<sol::protected_function>( );
 		});
 
-		net.set_function( "BytesWritten", []( void ) -> size_t
-		{
-			return ( s_Writing && !s_Writer.Error( )) ? s_Writer.ByteSize( ) : 0;
-		});
-
-		net.set_function( "WriteBit", []( bool v ) { if( RequireWriter( "net.WriteBit" )) s_Writer.WriteBit( v ); });
-		net.set_function( "WriteBool", []( bool v ) { if( RequireWriter( "net.WriteBool" )) s_Writer.WriteBool( v ); });
-		net.set_function( "WriteInt", []( int32_t v, int bits )
-		{
-			if( !RequireWriter( "net.WriteInt" ))
-				return;
-			if( bits <= 0 || bits > 32 )
-			{
-				Log( "net.WriteInt: bits %d outside 1..32\n", bits );
-				s_Writer.SetError( );
-				return;
-			}
-			s_Writer.WriteInt( v, bits );
-		});
-		net.set_function( "WriteUInt", []( uint32_t v, int bits )
-		{
-			if( !RequireWriter( "net.WriteUInt" ))
-				return;
-			if( bits <= 0 || bits > 32 )
-			{
-				Log( "net.WriteUInt: bits %d outside 1..32\n", bits );
-				s_Writer.SetError( );
-				return;
-			}
-			s_Writer.WriteUInt( v, bits );
-		});
-		net.set_function( "WriteFloat", []( float v ) { if( RequireWriter( "net.WriteFloat" )) s_Writer.WriteFloat( v ); });
-		net.set_function( "WriteDouble", []( double v ) { if( RequireWriter( "net.WriteDouble" )) s_Writer.WriteDouble( v ); });
-		net.set_function( "WriteString", []( const std::string &s ) { if( RequireWriter( "net.WriteString" )) s_Writer.WriteString( s ); });
-		net.set_function( "WriteData", []( const std::string &data, sol::optional<size_t> len )
-		{
-			if( !RequireWriter( "net.WriteData" ))
-				return;
-			size_t n = len.value_or( data.size( ));
-			if( n > data.size( ))
-				n = data.size( );
-			s_Writer.WriteData( data.data( ), n );
-		});
-		net.set_function( "WriteVector", []( const Vector &v ) { if( RequireWriter( "net.WriteVector" )) s_Writer.WriteVector( v.x, v.y, v.z ); });
-		net.set_function( "WriteAngle", []( const SBoxLuaQAngle &a ) { if( RequireWriter( "net.WriteAngle" )) s_Writer.WriteAngle( a.x, a.y, a.z ); });
-		net.set_function( "WriteEntity", []( const sol::object &obj )
-		{
-			if( !RequireWriter( "net.WriteEntity" ))
-				return;
-			if( obj.is<SBoxLuaEntity>( ))
-			{
-				const SBoxLuaEntity &e = obj.as<const SBoxLuaEntity &>( );
-				s_Writer.WriteEntity( e.index, e.serial );
-			}
-			else
-			{
-				s_Writer.WriteEntity( 0, 0 );
-			}
-		});
-		net.set_function( "WriteTable", []( const sol::table &tbl )
-		{
-			if( !RequireWriter( "net.WriteTable" ))
-				return;
-			int elements = 0;
-			if( !sboxnet::WriteLuaValue<SBoxLuaQAngle, SBoxLuaEntity>( s_Writer, tbl, 0, elements, Log ))
-				s_Writer.SetError( );
-		});
-
-		net.set_function( "ReadBit", []( void ) -> bool { auto *r = RequireReader( "net.ReadBit" ); return r ? r->ReadBit( ) : false; });
-		net.set_function( "ReadBool", []( void ) -> bool { auto *r = RequireReader( "net.ReadBool" ); return r ? r->ReadBool( ) : false; });
-		net.set_function( "ReadInt", []( int bits ) -> int32_t
-		{
-			auto *r = RequireReader( "net.ReadInt" );
-			if( !r )
-				return 0;
-			if( bits <= 0 || bits > 32 )
-				Log( "net.ReadInt: bits %d outside 1..32\n", bits );
-			return r->ReadInt( bits );
-		});
-		net.set_function( "ReadUInt", []( int bits ) -> uint32_t
-		{
-			auto *r = RequireReader( "net.ReadUInt" );
-			if( !r )
-				return 0;
-			if( bits <= 0 || bits > 32 )
-				Log( "net.ReadUInt: bits %d outside 1..32\n", bits );
-			return r->ReadUInt( bits );
-		});
-		net.set_function( "ReadFloat", []( void ) -> float { auto *r = RequireReader( "net.ReadFloat" ); return r ? r->ReadFloat( ) : 0.0f; });
-		net.set_function( "ReadDouble", []( void ) -> double { auto *r = RequireReader( "net.ReadDouble" ); return r ? r->ReadDouble( ) : 0.0; });
-		net.set_function( "ReadString", []( void ) -> std::string { auto *r = RequireReader( "net.ReadString" ); return r ? r->ReadString( ) : std::string( ); });
-		net.set_function( "ReadData", []( size_t len ) -> std::string
-		{
-			auto *r = RequireReader( "net.ReadData" );
-			if( !r || len == 0 )
-				return std::string( );
-
-			// Bound before len * 8 so a hostile length cannot overflow.
-			if( len > sboxnet::kMaxLuaNetPayloadBytes || r->BitsLeft( ) < len * 8 )
-			{
-				Log( "net.ReadData: length %zu outside payload bounds\n", len );
-				r->ReadData( nullptr, len );
-				return std::string( );
-			}
-
-			std::string out( len, '\0' );
-			if( !r->ReadData( &out[0], len ))
-				return std::string( );
-			return out;
-		});
-		net.set_function( "ReadVector", []( void ) -> Vector
-		{
-			auto *r = RequireReader( "net.ReadVector" );
-			if( !r )
-				return Vector( 0, 0, 0 );
-			float x = 0, y = 0, z = 0;
-			r->ReadVector( x, y, z );
-			return Vector( x, y, z );
-		});
-		net.set_function( "ReadAngle", []( void ) -> SBoxLuaQAngle
-		{
-			auto *r = RequireReader( "net.ReadAngle" );
-			if( !r )
-				return SBoxLuaQAngle( );
-			float p = 0, y = 0, roll = 0;
-			r->ReadAngle( p, y, roll );
-			return SBoxLuaQAngle( p, y, roll );
-		});
-		net.set_function( "ReadEntity", []( sol::this_state s ) -> sol::object
-		{
-			lua_State *L = s.lua_state( );
-			auto *r = RequireReader( "net.ReadEntity" );
-			if( !r )
-				return sol::make_object( L, sol::nil );
-			int idx = 0, serial = 0;
-			r->ReadEntity( idx, serial );
-			if( r->Overflow( ) || idx <= 0 )
-				return sol::make_object( L, sol::nil );
-			SBoxLuaEntity ent( idx, serial );
-			if( !ent.IsValid( ))
-				return sol::make_object( L, sol::nil );
-			return sol::make_object( L, ent );
-		});
-		net.set_function( "ReadTable", []( sol::this_state s ) -> sol::object
-		{
-			lua_State *L = s.lua_state( );
-			auto *r = RequireReader( "net.ReadTable" );
-			if( !r )
-				return sol::make_object( L, sol::nil );
-			int elements = 0;
-			return sboxnet::ReadLuaValue<SBoxLuaQAngle, SBoxLuaEntity>( L, *r, 0, elements );
-		});
+		sboxnet::NetIOContext io = { s_Writer, s_Reader, s_Writing, Log };
+		sboxnet::BindNetIO<SBoxLuaQAngle, SBoxLuaEntity>( net, io );
 	}
 
 	void ShutdownNetChannel( void )
