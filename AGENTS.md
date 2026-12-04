@@ -252,7 +252,14 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
   `Table` (глубина ≤ 16, элементов ≤ 4096, безопасный выход за границы буфера).
 - **Канал**: первые 6 байт полезной нагрузки — `u16 channelId` + `u32 lenInBits`;
   `channelId == 0` — служебный канал синхронизации реестра
-  (`util.AddNetworkString`, `ResetAll`, точная длина в битах).
+  (`util.AddNetworkString`, `ResetAll`, точная длина в битах);
+  `channelId == 0xFFFF` — зарезервированный канал `LuaSync` (только
+  сервер → клиент). Реестр сетевых строк ограничен `0xFFFE`.
+- **LuaSync**: кадры `FILE`/`CHUNK`/`BATCH_END` идут надёжными payload'ами
+  `svc_luanet`, поэтому фрагментацией и backpressure занимается netchan, а не
+  игровая DLL. Батч отправляется ровно один раз; слепых повторных отправок
+  нет. Косметические `PhysgunBeam` (30 Гц) и `SboxStats` (2 Гц) идут
+  `MSG_BROADCAST` (unreliable), чтобы не забивать надёжный канал.
 - **API**: серверный `dlls/lua/lua_netchan.cpp`, клиентский
   `cl_dll/lua/lua_cl_netchan.cpp`: `util.AddNetworkString` /
   `NetworkStringToID` / `NetworkIDToString`, `net.Start(name[, unreliable])`,

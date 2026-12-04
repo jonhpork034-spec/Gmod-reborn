@@ -116,6 +116,15 @@ namespace sboxluacl
 			return;
 		}
 
+		// LuaSync is server -> client only and must work while the client
+		// state is being (re)created for a new batch.
+		if( channel_id == sboxnet::kLuaSyncChannel )
+		{
+			if(( payload_bits & 7 ) == 0 )
+				SBox_LuaClHandleSyncPayload( payload_ptr, (int)( payload_bits >> 3 ));
+			return;
+		}
+
 		if( !IsActive( ) || !g_pState )
 			return;
 

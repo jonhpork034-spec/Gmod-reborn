@@ -34,6 +34,11 @@ namespace sboxnet
 	//   ...payload bits...
 	const size_t kWireHeaderBits = 16 + 32;
 
+	// Reserved channel used by the LuaSync script transfer. It never appears
+	// in the network-string registry, so the registry is capped below it.
+	const uint16_t kLuaSyncChannel = 0xFFFF;
+	const uint16_t kMaxNetworkStringId = 0xFFFE;
+
 	template <typename AngleT, typename EntityT>
 	bool WriteLuaValue( BitWriter &w, const sol::object &obj, int depth, int &elements,
 		void (*log_fn)( const char *fmt, ... ))

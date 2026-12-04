@@ -12,6 +12,7 @@
 
 #include "lua_internal.h"
 #include "lua_fs.h"
+#include "lua_net_shared.h"
 #include "lua_sync.h"
 
 #include <cctype>
@@ -44,10 +45,9 @@ namespace sboxlua
 		uint32_t	sent_generation;
 		uint32_t	pending_generation;
 		double		next_send;
-		int		attempts;
 
 		ScriptClient( ) : index( 0 ), serial( 0 ), sent_generation( 0 ),
-			pending_generation( 0 ), next_send( 0.0 ), attempts( 0 ) {}
+			pending_generation( 0 ), next_send( 0.0 ) {}
 	};
 
 	static std::map<std::string, ScriptEntry>	s_Scripts;
@@ -59,8 +59,6 @@ namespace sboxlua
 	static const size_t	kMaxRegistryScripts = 4096;
 	static const size_t	kMaxRegistryBytes = 16ull * 1024ull * 1024ull;
 	static const double	kFirstSendDelay = 0.75;
-	static const double	kResendDelay = 0.75;
-	static const int	kSendAttempts = 3;
 
 	static uint64_t ClientKey( edict_t *pEdict )
 	{
@@ -237,7 +235,6 @@ namespace sboxlua
 			return;
 
 		client.pending_generation = s_Generation;
-		client.attempts = kSendAttempts;
 		client.next_send = now + kFirstSendDelay;
 	}
 
@@ -346,20 +343,49 @@ namespace sboxlua
 		}
 	}
 
-	static void SendFrameBegin( edict_t *pEdict )
+	// Little-endian serialization of the LuaSync frame formats. The frames are
+	// carried as reliable native luanet payloads, so the engine performs
+	// fragmentation and netchan backpressure; the game DLL never fills
+	// netchan.message with thousands of user messages in one frame.
+	static void AppendU8( std::vector<uint8_t> &buf, uint8_t value )
 	{
-		MESSAGE_BEGIN( MSG_ONE, gmsgLuaSync, NULL, pEdict );
+		buf.push_back( value );
+	}
+
+	static void AppendU16( std::vector<uint8_t> &buf, uint16_t value )
+	{
+		buf.push_back( (uint8_t)( value & 0xFF ));
+		buf.push_back( (uint8_t)( value >> 8 ));
+	}
+
+	static void AppendU32( std::vector<uint8_t> &buf, uint32_t value )
+	{
+		for( int shift = 0; shift < 32; shift += 8 )
+			buf.push_back( (uint8_t)( value >> shift ));
+	}
+
+	static void AppendString( std::vector<uint8_t> &buf, const std::string &value )
+	{
+		buf.insert( buf.end( ), value.begin( ), value.end( ));
+		buf.push_back( 0 );
+	}
+
+	static void SendSyncFrame( edict_t *pEdict, const std::vector<uint8_t> &buf )
+	{
+		if( !buf.empty( ))
+			SendLuaNetPayload( pEdict, buf.data( ), (int)buf.size( ));
 	}
 
 	static void SendFile( edict_t *pEdict, const ScriptEntry &entry )
 	{
-		SendFrameBegin( pEdict );
-		WRITE_BYTE( SBOX_LUASYNC_FILE );
-		WRITE_SHORT( entry.id );
-		WRITE_SHORT( entry.chunks );
-		WRITE_LONG( (long)entry.code.size( ));
-		WRITE_STRING( entry.path.c_str( ));
-		MESSAGE_END( );
+		std::vector<uint8_t> header;
+		header.reserve( 16 + entry.path.size( ));
+		AppendU8( header, (uint8_t)SBOX_LUASYNC_FILE );
+		AppendU16( header, entry.id );
+		AppendU16( header, entry.chunks );
+		AppendU32( header, (uint32_t)entry.code.size( ));
+		AppendString( header, entry.path );
+		SendSyncFrame( pEdict, header );
 
 		for( uint16_t chunk = 0; chunk < entry.chunks; chunk++ )
 		{
@@ -369,21 +395,20 @@ namespace sboxlua
 			if( length > (size_t)SBOX_LUASYNC_CHUNK_SIZE )
 				length = SBOX_LUASYNC_CHUNK_SIZE;
 
-			SendFrameBegin( pEdict );
-			WRITE_BYTE( SBOX_LUASYNC_CHUNK );
-			WRITE_SHORT( entry.id );
-			WRITE_SHORT( chunk );
-
-			for( size_t i = 0; i < length; i++ )
-				WRITE_BYTE( (unsigned char)entry.code[offset + i] );
-
-			MESSAGE_END( );
+			std::vector<uint8_t> frame;
+			frame.reserve( 5 + length );
+			AppendU8( frame, (uint8_t)SBOX_LUASYNC_CHUNK );
+			AppendU16( frame, entry.id );
+			AppendU16( frame, chunk );
+			frame.insert( frame.end( ), entry.code.begin( ) + offset,
+				entry.code.begin( ) + offset + length );
+			SendSyncFrame( pEdict, frame );
 		}
 	}
 
 	static void SendScripts( edict_t *pEdict )
 	{
-		if( !pEdict || !gmsgLuaSync || s_Scripts.empty( ))
+		if( !pEdict || s_Scripts.empty( ))
 			return;
 
 		if( s_Scripts.size( ) > 32767 )
@@ -395,11 +420,12 @@ namespace sboxlua
 		for( const auto &kv : s_Scripts )
 			SendFile( pEdict, kv.second );
 
-		SendFrameBegin( pEdict );
-		WRITE_BYTE( SBOX_LUASYNC_BATCH_END );
-		WRITE_SHORT( (int)s_Scripts.size( ));
-		WRITE_LONG( (long)s_Generation );
-		MESSAGE_END( );
+		std::vector<uint8_t> batchEnd;
+		batchEnd.reserve( 7 );
+		AppendU8( batchEnd, (uint8_t)SBOX_LUASYNC_BATCH_END );
+		AppendU16( batchEnd, (uint16_t)s_Scripts.size( ));
+		AppendU32( batchEnd, s_Generation );
+		SendSyncFrame( pEdict, batchEnd );
 
 		Log( "script sync: sent %zu file(s), generation %u\n",
 			s_Scripts.size( ), s_Generation );
@@ -450,20 +476,19 @@ namespace sboxlua
 			if( client.pending_generation == 0 && client.sent_generation != s_Generation )
 				ScheduleClient( client, now );
 
+			// Scripts changed while a batch was queued: start over with the
+			// new generation instead of retrying the stale one.
+			if( client.pending_generation != 0 && client.pending_generation != s_Generation )
+				ScheduleClient( client, now );
+
+			// One complete batch, exactly once. The reliable luanet transport
+			// handles retransmission and fragmentation; the old blind 3x
+			// resend only generated duplicate traffic.
 			if( client.pending_generation != 0 && now >= client.next_send )
 			{
 				SendScripts( pEdict );
 				client.sent_generation = s_Generation;
-				client.attempts--;
-
-				if( client.attempts <= 0 )
-				{
-					client.pending_generation = 0;
-				}
-				else
-				{
-					client.next_send = now + kResendDelay;
-				}
+				client.pending_generation = 0;
 			}
 
 			++it;

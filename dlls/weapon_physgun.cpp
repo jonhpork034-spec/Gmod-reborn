@@ -131,7 +131,9 @@ void CPhysgun::SendBeamState( int active, int targetEnt, const Vector &endPos, b
 
 	m_flNextBeamMsg = gpGlobals->time + 0.03f;
 
-	MESSAGE_BEGIN( MSG_ALL, gmsgPhysgunBeam, NULL );
+	// Cosmetic 30 Hz stream: unreliable broadcast. Reliable MSG_ALL would
+	// retransmit stale beam states and can overflow netchan.message.
+	MESSAGE_BEGIN( MSG_BROADCAST, gmsgPhysgunBeam, NULL );
 		WRITE_BYTE( ENTINDEX( m_pPlayer->edict( )));
 		WRITE_BYTE( active );
 		WRITE_SHORT( targetEnt );

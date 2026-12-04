@@ -131,6 +131,7 @@ namespace sboxlua
 	void ShutdownScriptSync( void );
 
 	// Native binary Lua networking (svc_luanet / clc_luanet).
+	void SendLuaNetPayload( edict_t *pClient, const void *pData, int iBytes );
 	void SyncNetworkStringsToClient( edict_t *pEdict );
 	void ShutdownNetChannel( void );
 

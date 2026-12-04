@@ -976,7 +976,9 @@ void SBox_UpdateClientStats( void )
 	if( npcs > 65535 ) npcs = 65535;
 	if( bodies > 65535 ) bodies = 65535;
 
-	MESSAGE_BEGIN( MSG_ALL, gmsgSboxStats, NULL );
+	// Metrics are cosmetic: unreliable, so a slow client never builds a
+	// reliable backlog of stale stats.
+	MESSAGE_BEGIN( MSG_BROADCAST, gmsgSboxStats, NULL );
 		WRITE_SHORT( props );
 		WRITE_SHORT( npcs );
 		WRITE_SHORT( bodies );

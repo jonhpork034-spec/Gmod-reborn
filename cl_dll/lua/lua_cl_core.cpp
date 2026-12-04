@@ -989,6 +989,16 @@ static int SBox_LuaClUserMessage( const char *pszName, int iSize, void *pbuf )
 	return 1;
 }
 
+// LuaSync frames arrive as reliable native luanet payloads on the reserved
+// channel; reuse the same frame parser as the legacy user-message path.
+namespace sboxluacl
+{
+	void SBox_LuaClHandleSyncPayload( const void *pData, int iBytes )
+	{
+		SBox_LuaClUserMessage( "LuaSync", iBytes, const_cast<void *>( pData ));
+	}
+}
+
 // ------------------------------------------------------------------ commands
 static std::string SBox_LuaClCommandArgs( void )
 {

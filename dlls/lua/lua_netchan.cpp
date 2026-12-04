@@ -47,6 +47,19 @@ namespace sboxlua
 		g_engfuncs.pfnLuaNetSend( pClient, frame.Data( ), (int)frame.ByteSize( ), reliable ? 1 : 0 );
 	}
 
+	// LuaSync frames ride the same native transport as net.*, so the engine
+	// handles fragmentation and netchan backpressure instead of the game DLL
+	// writing thousands of user messages into netchan.message at once.
+	void SendLuaNetPayload( edict_t *pClient, const void *pData, int iBytes )
+	{
+		if( !pData || iBytes <= 0 || !g_engfuncs.pfnLuaNetSend )
+			return;
+
+		sboxnet::BitWriter payload( (size_t)iBytes );
+		payload.WriteData( pData, (size_t)iBytes );
+		SendRawPacket( pClient, sboxnet::kLuaSyncChannel, payload, true );
+	}
+
 	static void SendStringDef( edict_t *pClient, uint16_t id, const std::string &name )
 	{
 		sboxnet::BitWriter w( 64 );
@@ -65,7 +78,8 @@ namespace sboxlua
 
 	static uint16_t RegisterNetworkString( const std::string &name )
 	{
-		if( name.empty( ) || name.size( ) > 256 )
+		if( name.empty( ) || name.size( ) > 256 ||
+		    s_NextChannelId >= sboxnet::kMaxNetworkStringId )
 			return 0;
 
 		auto it = s_NameToId.find( name );
@@ -102,7 +116,9 @@ namespace sboxlua
 		uint16_t channel_id = (uint16_t)header.ReadUInt( 16 );
 		uint32_t payload_bits = header.ReadUInt( 32 );
 
-		if( header.Overflow( ) || channel_id == kControlChannel )
+		// The LuaSync channel is server -> client only.
+		if( header.Overflow( ) || channel_id == kControlChannel ||
+		    channel_id == sboxnet::kLuaSyncChannel )
 			return;
 
 		size_t avail_bits = (size_t)iBytes * 8 - sboxnet::kWireHeaderBits;

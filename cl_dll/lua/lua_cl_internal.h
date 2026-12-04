@@ -114,6 +114,7 @@ namespace sboxluacl
 	void RegisterNetHook( void );
 	void ResetNetRegistry( void );
 	void ShutdownNetChannel( void );
+	void SBox_LuaClHandleSyncPayload( const void *pData, int iBytes );
 
 	void TickTimers( double now );
 	void ShutdownTimers( void );
