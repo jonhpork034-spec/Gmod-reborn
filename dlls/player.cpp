@@ -235,7 +235,7 @@ void LinkUserMessages( void )
 	gmsgStatusText = REG_USER_MSG( "StatusText", -1 );
 	gmsgStatusValue = REG_USER_MSG( "StatusValue", 3 );
 	gmsgPhysgunBeam = REG_USER_MSG( "PhysgunBeam", -1 );
-	gmsgSboxStats = REG_USER_MSG( "SboxStats", 8 );
+	gmsgSboxStats = REG_USER_MSG( "SboxStats", 10 );
 	gmsgLuaSync = REG_USER_MSG( "LuaSync", -1 );
 }
 

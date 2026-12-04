@@ -120,7 +120,7 @@ int __MsgFunc_SboxStats( const char *pszName, int iSize, void *pbuf )
 	int props = READ_SHORT( );
 	int npcs = READ_SHORT( );
 	int bodies = READ_SHORT( );
-	float physMs = READ_COORD( );
+	float physMs = READ_FLOAT( );
 
 	gHUD.m_Modern.SetStats( props, npcs, bodies, physMs );
 	return 1;

@@ -982,7 +982,7 @@ void SBox_UpdateClientStats( void )
 		WRITE_SHORT( props );
 		WRITE_SHORT( npcs );
 		WRITE_SHORT( bodies );
-		WRITE_COORD( Phys_GetLastStepMs( ));
+		WRITE_FLOAT( Phys_GetLastStepMs( ));
 	MESSAGE_END( );
 }
 

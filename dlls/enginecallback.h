@@ -84,6 +84,16 @@ inline void MESSAGE_BEGIN( int msg_dest, int msg_type, const float *pOrigin = NU
 #define WRITE_ANGLE		(*g_engfuncs.pfnWriteAngle)
 #define WRITE_COORD		(*g_engfuncs.pfnWriteCoord)
 #define WRITE_STRING	(*g_engfuncs.pfnWriteString)
+
+// The engine only exposes pfnWriteLong; write the raw IEEE-754 bit pattern
+// so the client can READ_FLOAT() it without coord quantization.
+inline void WRITE_FLOAT( float flValue )
+{
+	union { float f; int l; } dat;
+	dat.f = flValue;
+	(*g_engfuncs.pfnWriteLong)( dat.l );
+}
+
 #define WRITE_ENTITY	(*g_engfuncs.pfnWriteEntity)
 #define CVAR_REGISTER	(*g_engfuncs.pfnCVarRegister)
 #define CVAR_GET_FLOAT	(*g_engfuncs.pfnCVarGetFloat)

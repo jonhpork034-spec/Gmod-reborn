@@ -44,7 +44,12 @@ namespace sboxlua
 		if( payload.ByteSize( ) > 0 )
 			frame.WriteData( payload.Data( ), payload.ByteSize( ));
 
-		g_engfuncs.pfnLuaNetSend( pClient, frame.Data( ), (int)frame.ByteSize( ), reliable ? 1 : 0 );
+		if( !g_engfuncs.pfnLuaNetSend( pClient, frame.Data( ), (int)frame.ByteSize( ),
+			reliable ? 1 : 0 ))
+		{
+			Log( "net: transport rejected %d-byte frame on channel %u\n",
+				(int)frame.ByteSize( ), (unsigned)channel_id );
+		}
 	}
 
 	// LuaSync frames ride the same native transport as net.*, so the engine
@@ -140,7 +145,8 @@ namespace sboxlua
 
 		std::string ctx = "net.Receive(" + name_it->second + ")";
 		SBoxLuaEntity ply( ENTINDEX( pClient ), pClient->serialnumber );
-		CallProtected( ctx.c_str( ), cb_it->second, (int)payload_bits, ply );
+		// GMod-compatible: the callback receives the payload length in bytes.
+		CallProtected( ctx.c_str( ), cb_it->second, (int)( payload_bits / 8 ), ply );
 
 		s_Reader = prev_reader;
 	}
@@ -162,6 +168,33 @@ namespace sboxlua
 			Log( "%s: called without active net.Start\n", fn );
 			return false;
 		}
+		return true;
+	}
+
+	// net.Send/SendOmit/Broadcast: refuse to emit a corrupted writer and
+	// enforce the single-datagram bound for unreliable messages.
+	static bool ValidateWriter( const char *fn )
+	{
+		if( !RequireWriter( fn ))
+			return false;
+
+		if( s_Writer.Error( ))
+		{
+			Log( "%s: write error, message not sent\n", fn );
+			s_Writing = false;
+			s_Writer.Clear( );
+			return false;
+		}
+
+		if( !s_WriteReliable && s_Writer.ByteSize( ) > sboxnet::kMaxUnreliablePayloadBytes )
+		{
+			Log( "%s: unreliable payload too large (%zu > %zu)\n", fn,
+				s_Writer.ByteSize( ), sboxnet::kMaxUnreliablePayloadBytes );
+			s_Writing = false;
+			s_Writer.Clear( );
+			return false;
+		}
+
 		return true;
 	}
 
@@ -246,7 +279,7 @@ namespace sboxlua
 
 		net.set_function( "Send", []( const sol::object &target )
 		{
-			if( !RequireWriter( "net.Send" ))
+			if( !ValidateWriter( "net.Send" ))
 				return;
 
 			std::vector<edict_t *> clients = CollectTargetEdicts( target );
@@ -259,7 +292,7 @@ namespace sboxlua
 
 		net.set_function( "SendOmit", []( const sol::object &omit )
 		{
-			if( !RequireWriter( "net.SendOmit" ) || !gpGlobals )
+			if( !ValidateWriter( "net.SendOmit" ) || !gpGlobals )
 				return;
 
 			std::vector<edict_t *> omitted = CollectTargetEdicts( omit );
@@ -288,7 +321,7 @@ namespace sboxlua
 
 		net.set_function( "Broadcast", []( void )
 		{
-			if( !RequireWriter( "net.Broadcast" ))
+			if( !ValidateWriter( "net.Broadcast" ))
 				return;
 
 			SendRawPacket( nullptr, s_WriteChannelId, s_Writer, s_WriteReliable );
@@ -309,13 +342,35 @@ namespace sboxlua
 
 		net.set_function( "BytesWritten", []( void ) -> size_t
 		{
-			return s_Writing ? s_Writer.ByteSize( ) : 0;
+			return ( s_Writing && !s_Writer.Error( )) ? s_Writer.ByteSize( ) : 0;
 		});
 
 		net.set_function( "WriteBit", []( bool v ) { if( RequireWriter( "net.WriteBit" )) s_Writer.WriteBit( v ); });
 		net.set_function( "WriteBool", []( bool v ) { if( RequireWriter( "net.WriteBool" )) s_Writer.WriteBool( v ); });
-		net.set_function( "WriteInt", []( int32_t v, int bits ) { if( RequireWriter( "net.WriteInt" )) s_Writer.WriteInt( v, bits ); });
-		net.set_function( "WriteUInt", []( uint32_t v, int bits ) { if( RequireWriter( "net.WriteUInt" )) s_Writer.WriteUInt( v, bits ); });
+		net.set_function( "WriteInt", []( int32_t v, int bits )
+		{
+			if( !RequireWriter( "net.WriteInt" ))
+				return;
+			if( bits <= 0 || bits > 32 )
+			{
+				Log( "net.WriteInt: bits %d outside 1..32\n", bits );
+				s_Writer.SetError( );
+				return;
+			}
+			s_Writer.WriteInt( v, bits );
+		});
+		net.set_function( "WriteUInt", []( uint32_t v, int bits )
+		{
+			if( !RequireWriter( "net.WriteUInt" ))
+				return;
+			if( bits <= 0 || bits > 32 )
+			{
+				Log( "net.WriteUInt: bits %d outside 1..32\n", bits );
+				s_Writer.SetError( );
+				return;
+			}
+			s_Writer.WriteUInt( v, bits );
+		});
 		net.set_function( "WriteFloat", []( float v ) { if( RequireWriter( "net.WriteFloat" )) s_Writer.WriteFloat( v ); });
 		net.set_function( "WriteDouble", []( double v ) { if( RequireWriter( "net.WriteDouble" )) s_Writer.WriteDouble( v ); });
 		net.set_function( "WriteString", []( const std::string &s ) { if( RequireWriter( "net.WriteString" )) s_Writer.WriteString( s ); });
@@ -349,25 +404,47 @@ namespace sboxlua
 			if( !RequireWriter( "net.WriteTable" ))
 				return;
 			int elements = 0;
-			sboxnet::WriteLuaValue<SBoxLuaQAngle, SBoxLuaEntity>( s_Writer, tbl, 0, elements, Log );
+			if( !sboxnet::WriteLuaValue<SBoxLuaQAngle, SBoxLuaEntity>( s_Writer, tbl, 0, elements, Log ))
+				s_Writer.SetError( );
 		});
 
 		net.set_function( "ReadBit", []( void ) -> bool { auto *r = RequireReader( "net.ReadBit" ); return r ? r->ReadBit( ) : false; });
 		net.set_function( "ReadBool", []( void ) -> bool { auto *r = RequireReader( "net.ReadBool" ); return r ? r->ReadBool( ) : false; });
-		net.set_function( "ReadInt", []( int bits ) -> int32_t { auto *r = RequireReader( "net.ReadInt" ); return r ? r->ReadInt( bits ) : 0; });
-		net.set_function( "ReadUInt", []( int bits ) -> uint32_t { auto *r = RequireReader( "net.ReadUInt" ); return r ? r->ReadUInt( bits ) : 0; });
+		net.set_function( "ReadInt", []( int bits ) -> int32_t
+		{
+			auto *r = RequireReader( "net.ReadInt" );
+			if( !r )
+				return 0;
+			if( bits <= 0 || bits > 32 )
+				Log( "net.ReadInt: bits %d outside 1..32\n", bits );
+			return r->ReadInt( bits );
+		});
+		net.set_function( "ReadUInt", []( int bits ) -> uint32_t
+		{
+			auto *r = RequireReader( "net.ReadUInt" );
+			if( !r )
+				return 0;
+			if( bits <= 0 || bits > 32 )
+				Log( "net.ReadUInt: bits %d outside 1..32\n", bits );
+			return r->ReadUInt( bits );
+		});
 		net.set_function( "ReadFloat", []( void ) -> float { auto *r = RequireReader( "net.ReadFloat" ); return r ? r->ReadFloat( ) : 0.0f; });
 		net.set_function( "ReadDouble", []( void ) -> double { auto *r = RequireReader( "net.ReadDouble" ); return r ? r->ReadDouble( ) : 0.0; });
 		net.set_function( "ReadString", []( void ) -> std::string { auto *r = RequireReader( "net.ReadString" ); return r ? r->ReadString( ) : std::string( ); });
 		net.set_function( "ReadData", []( size_t len ) -> std::string
 		{
 			auto *r = RequireReader( "net.ReadData" );
-			if( !r || len == 0 || r->BitsLeft( ) < len * 8 )
+			if( !r || len == 0 )
+				return std::string( );
+
+			// Bound before len * 8 so a hostile length cannot overflow.
+			if( len > sboxnet::kMaxLuaNetPayloadBytes || r->BitsLeft( ) < len * 8 )
 			{
-				if( r && len > 0 )
-					r->ReadData( nullptr, len );
+				Log( "net.ReadData: length %zu outside payload bounds\n", len );
+				r->ReadData( nullptr, len );
 				return std::string( );
 			}
+
 			std::string out( len, '\0' );
 			if( !r->ReadData( &out[0], len ))
 				return std::string( );

@@ -264,7 +264,12 @@ cleanup), `sbox_stress [props] [npcs]` (по умолчанию 80/15), `sbox_mo
   `cl_dll/lua/lua_cl_netchan.cpp`: `util.AddNetworkString` /
   `NetworkStringToID` / `NetworkIDToString`, `net.Start(name[, unreliable])`,
   `net.Send` / `SendOmit` / `Broadcast` / `SendToServer`, `net.Receive(name, cb)`,
-  все `net.Write*` / `net.Read*`. Коллбэки `net.Receive` идут через
+  все `net.Write*` / `net.Read*`. `net.Receive` получает `len` в байтах
+  (`payload_bits / 8`), как в GMod. Некорректные ширины (`bits` вне 1..32),
+  строка > 65 535 байт, таблица сверх лимитов и unreliable-payload > 1100
+  байт не портят поток: сообщение отменяется с записью в лог. Коллбэки
+  `net.Receive` идут через `sol::protected_function` + `debug.traceback` +
+  watchdog.
   `sol::protected_function` + `debug.traceback` + watchdog.
 - Клиентский handle сущности — `SBoxLuaClEntity` (`Entity`, index + serial),
   прозрачно для `WriteEntity` / `ReadEntity` в обе стороны.

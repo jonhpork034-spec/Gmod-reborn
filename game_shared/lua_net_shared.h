@@ -39,6 +39,12 @@ namespace sboxnet
 	const uint16_t kLuaSyncChannel = 0xFFFF;
 	const uint16_t kMaxNetworkStringId = 0xFFFE;
 
+	// Sanity bounds for the Lua net.* API. A payload is length-prefixed with
+	// 16 bits, so 65535 bytes is the hard maximum; unreliable frames must fit
+	// a single netchan datagram.
+	const size_t kMaxLuaNetPayloadBytes = 65535;
+	const size_t kMaxUnreliablePayloadBytes = 1100;
+
 	template <typename AngleT, typename EntityT>
 	bool WriteLuaValue( BitWriter &w, const sol::object &obj, int depth, int &elements,
 		void (*log_fn)( const char *fmt, ... ))
@@ -47,6 +53,7 @@ namespace sboxnet
 		{
 			if( log_fn )
 				log_fn( "net.WriteTable: element limit (%d) exceeded\n", kMaxTableElements );
+			w.SetError( );
 			return false;
 		}
 
@@ -107,6 +114,7 @@ namespace sboxnet
 			{
 				if( log_fn )
 					log_fn( "net.WriteTable: depth limit (%d) exceeded\n", kMaxTableDepth );
+				w.SetError( );
 				return false;
 			}
 
@@ -119,6 +127,7 @@ namespace sboxnet
 				{
 					if( log_fn )
 						log_fn( "net.WriteTable: element limit (%d) exceeded\n", kMaxTableElements );
+					w.SetError( );
 					return false;
 				}
 

@@ -16,6 +16,7 @@ namespace sboxnet
 	{
 	public:
 		explicit BitWriter( size_t reserve_bytes = 256 )
+			: m_Error( false )
 		{
 			m_Buf.reserve( reserve_bytes );
 		}
@@ -24,14 +25,20 @@ namespace sboxnet
 		{
 			m_Buf.clear( );
 			m_BitPos = 0;
+			m_Error = false;
 		}
 
 		size_t BitPos( void ) const { return m_BitPos; }
 		size_t ByteSize( void ) const { return ( m_BitPos + 7 ) >> 3; }
 		const uint8_t *Data( void ) const { return m_Buf.data( ); }
+		bool Error( void ) const { return m_Error; }
+		void SetError( void ) { m_Error = true; }
 
 		void WriteBit( bool bit )
 		{
+			if( m_Error )
+				return;
+
 			size_t byte_idx = m_BitPos >> 3;
 			size_t bit_idx = m_BitPos & 7;
 
@@ -51,8 +58,14 @@ namespace sboxnet
 
 		void WriteUInt( uint32_t value, int bits )
 		{
-			if( bits <= 0 || bits > 32 )
+			if( m_Error )
 				return;
+
+			if( bits <= 0 || bits > 32 )
+			{
+				m_Error = true;
+				return;
+			}
 
 			uint32_t masked = ( bits == 32 ) ? value : ( value & (( 1u << bits ) - 1u ));
 			size_t need_bytes = ( m_BitPos + (size_t)bits + 7 ) >> 3;
@@ -108,7 +121,7 @@ namespace sboxnet
 
 		void WriteData( const void *src, size_t len )
 		{
-			if( !src || len == 0 )
+			if( m_Error || !src || len == 0 )
 				return;
 
 			const uint8_t *bytes = (const uint8_t *)src;
@@ -130,6 +143,15 @@ namespace sboxnet
 		// Length-prefixed string so embedded '\0' bytes survive intact.
 		void WriteString( const std::string &str )
 		{
+			if( m_Error )
+				return;
+
+			if( str.size( ) > 0xFFFF )
+			{
+				m_Error = true;
+				return;
+			}
+
 			uint32_t len = (uint32_t)str.size( );
 			WriteUInt( len, 16 );
 			if( len > 0 )
@@ -159,6 +181,7 @@ namespace sboxnet
 	private:
 		std::vector<uint8_t> m_Buf;
 		size_t m_BitPos = 0;
+		bool m_Error = false;
 	};
 
 	class BitReader
@@ -277,7 +300,9 @@ namespace sboxnet
 			if( len == 0 )
 				return true;
 
-			if( !dst || !m_Data || BitsLeft( ) < len * 8 )
+			// Compare in bytes: len * 8 can overflow size_t for hostile
+			// lengths coming from Lua.
+			if( !dst || !m_Data || len > BitsLeft( ) / 8 )
 			{
 				m_Overflow = true;
 				m_BitPos = m_TotalBits;

@@ -165,6 +165,7 @@ if SERVER then
 	util.AddNetworkString("sbox_net_big")
 	util.AddNetworkString("sbox_net_trunc")
 	util.AddNetworkString("sbox_net_flood")
+	util.AddNetworkString("sbox_net_len")
 
 	local unreg_ok = pcall(function() net.Start("sbox_net_not_registered") end)
 	print("SBOX_NET_UNREG ok=" .. tostring(unreg_ok))
@@ -224,6 +225,15 @@ if SERVER then
 		net.Start("sbox_net_trunc")
 		net.WriteUInt(5, 8)
 		net.Send(ply)
+
+		-- net.Receive must report the payload length in bytes.
+		net.Start("sbox_net_len")
+		net.WriteData("abcd", 4)
+		net.Send(ply)
+	end)
+
+	net.Receive("sbox_net_len", function(len, ply)
+		print("SBOX_NET_LEN_SRV len=" .. tostring(len))
 	end)
 
 	local flood_rx = 0
@@ -330,7 +340,14 @@ net.Receive("sbox_net_trunc", function(len)
 	local a = net.ReadUInt(8)
 	local b = net.ReadUInt(32)
 	local c = net.ReadString()
+	local huge = net.ReadData(1000000000)
+	local bad = net.ReadInt(33)
 	print("SBOX_CL_NET_TRUNC a=" .. tostring(a) .. " b=" .. tostring(b) .. " c_empty=" .. tostring(c == ""))
+	print("SBOX_CL_NET_HUGE empty=" .. tostring(huge == "") .. " badbits=" .. tostring(bad == 0))
+end)
+
+net.Receive("sbox_net_len", function(len)
+	print("SBOX_CL_NET_LEN len=" .. tostring(len))
 end)
 """
 
@@ -347,6 +364,10 @@ lua_run_cl "print('SBOX_CL_RUN', Vector(3,4,0):Length(), QAngle(0,0,0):Forward()
 lua_run_cl "local function f() error('SBOX_CL_RUN_ERROR') end f()"
 lua_run_cl "while true do end"
 lua_run_cl "print('SBOX_CL_AFTER_HANG', 6*7)"
+lua_run_cl "net.Start('sbox_net_len') net.WriteData('abc',3) net.SendToServer()"
+lua_run_cl "net.Start('sbox_net_ping') net.WriteString(string.rep('x',70000)) net.SendToServer()"
+lua_run_cl "net.Start('sbox_net_ping',true) net.WriteData(string.rep('y',1200),1200) net.SendToServer()"
+lua_run_cl "net.Start('sbox_net_ping') net.WriteInt(1,33) net.WriteTable((function() local t={} for i=1,4097 do t[i]=i end return t end)()) net.SendToServer()"
 lua_run_cl "for i=1,350 do net.Start('sbox_net_flood') net.WriteString('spam') net.SendToServer() end"
 wait 500
 lua_reload_cl
@@ -705,6 +726,24 @@ def run_client_test(engine: Path, game_build: Path, game_dir: Path, args: argpar
         errors.append("client >8KB fragmented net message failed")
     if "[lua_cl] SBOX_CL_NET_TRUNC a=5 b=0 c_empty=true" not in text:
         errors.append("client truncated net read safety check failed")
+    if "SBOX_NET_LEN_SRV len=3" not in text:
+        errors.append("server net.Receive len is not byte length (expected 3)")
+    if "[lua_cl] SBOX_CL_NET_LEN len=4" not in text:
+        errors.append("client net.Receive len is not byte length (expected 4)")
+    if "[lua_cl] SBOX_CL_NET_HUGE empty=true badbits=true" not in text:
+        errors.append("net.ReadData/net.ReadInt bounds check failed")
+    if "net.WriteString: string too long" not in text and "net.SendToServer: write error, message not sent" not in text:
+        errors.append("net.WriteString oversize did not abort the message")
+    if "net.SendToServer: unreliable payload too large" not in text:
+        errors.append("unreliable payload size limit did not trigger")
+    if "net.WriteInt: bits 33 outside 1..32" not in text:
+        errors.append("net.WriteInt did not reject invalid bit width")
+    if "net.WriteTable: element limit" not in text:
+        errors.append("net.WriteTable did not reject oversized table")
+    if "net.ReadData: length 1000000000 outside payload bounds" not in text:
+        errors.append("net.ReadData did not reject hostile length")
+    if "net.ReadInt: bits 33 outside 1..32" not in text:
+        errors.append("net.ReadInt did not report invalid bit width")
     if "LuaNet: rate-limiting" not in text:
         errors.append("server LuaNet rate limiter did not trigger on flood")
     if "i5=-3 u13=100 f=2.50 d=2.71828 s=true raw=true" not in text:
