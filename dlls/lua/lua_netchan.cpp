@@ -4,6 +4,7 @@
 #include "lua_ents.h"
 #include "lua_net_shared.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -216,7 +217,8 @@ namespace sboxlua
 				if( kv.second.is<SBoxLuaEntity>( ))
 				{
 					edict_t *e = kv.second.as<const SBoxLuaEntity &>( ).Edict( );
-					if( e && FBitSet( e->v.flags, FL_CLIENT ))
+					if( e && FBitSet( e->v.flags, FL_CLIENT ) &&
+					    std::find( out.begin( ), out.end( ), e ) == out.end( ))
 						out.push_back( e );
 				}
 			}

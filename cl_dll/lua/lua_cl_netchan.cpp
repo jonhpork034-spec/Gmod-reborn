@@ -11,13 +11,35 @@
 #include <string>
 #include <unordered_map>
 
+static const int kLuaClMaxEntities = 4096;
+static int g_LuaClEntitySerial[kLuaClMaxEntities];
+static bool g_LuaClEntitySerialSet[kLuaClMaxEntities];
+
+static void SBoxLuaClResetEntitySerials( void )
+{
+	memset( g_LuaClEntitySerial, 0, sizeof( g_LuaClEntitySerial ));
+	memset( g_LuaClEntitySerialSet, 0, sizeof( g_LuaClEntitySerialSet ));
+}
+
+static void SBoxLuaClRememberEntitySerial( int index, int serial )
+{
+	if( index > 0 && index < kLuaClMaxEntities )
+	{
+		g_LuaClEntitySerial[index] = serial;
+		g_LuaClEntitySerialSet[index] = true;
+	}
+}
+
 struct SBoxLuaClEntity
 {
 	int index;
 	int serial;
 
 	SBoxLuaClEntity( void ) : index( 0 ), serial( 0 ) {}
-	SBoxLuaClEntity( int i, int s ) : index( i ), serial( s ) {}
+	SBoxLuaClEntity( int i, int s ) : index( i ), serial( s )
+	{
+		SBoxLuaClRememberEntitySerial( i, s );
+	}
 
 	cl_entity_t *Entity( void ) const
 	{
@@ -31,7 +53,12 @@ struct SBoxLuaClEntity
 
 	bool IsValid( void ) const
 	{
-		return index > 0 && Entity( ) != nullptr;
+		// cl_entity_t has no server serial, so remember the serial carried by
+		// the last WriteEntity/ReadEntity for this index and use it to reject
+		// stale handles after a slot is reused.
+		return index > 0 && index < kLuaClMaxEntities &&
+			g_LuaClEntitySerialSet[index] && g_LuaClEntitySerial[index] == serial &&
+			Entity( ) != nullptr;
 	}
 
 	int GetIndex( void ) const { return index; }
@@ -206,6 +233,7 @@ namespace sboxluacl
 	{
 		s_NameToId.clear( );
 		s_IdToName.clear( );
+		SBoxLuaClResetEntitySerials( );
 	}
 
 	void BindNetChannel( sol::state &lua )
@@ -446,6 +474,7 @@ namespace sboxluacl
 			r->ReadEntity( idx, serial );
 			if( r->Overflow( ) || idx <= 0 )
 				return sol::make_object( L, sol::nil );
+			SBoxLuaClRememberEntitySerial( idx, serial );
 			return sol::make_object( L, SBoxLuaClEntity( idx, serial ));
 		});
 		net.set_function( "ReadTable", []( sol::this_state s ) -> sol::object
@@ -466,5 +495,8 @@ namespace sboxluacl
 		s_WriteChannelId = 0;
 		s_Writer.Clear( );
 		s_Reader = nullptr;
+		// Name -> id mappings intentionally survive a Lua state reload; only
+		// ResetNetRegistry() (disconnect / explicit reset) clears them.
+		SBoxLuaClResetEntitySerials( );
 	}
 }
