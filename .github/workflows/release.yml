@@ -77,7 +77,7 @@ jobs:
       - name: Build engine
         working-directory: ${{ runner.temp }}/xash3d-fwgs
         run: |
-          ./waf configure -8 -T release --enable-bundled-deps
+          ./waf configure -8 -T release --enable-bundled-deps --enable-stbtt
           ./waf build -j"$(nproc)"
           ./waf install --destdir="$PWD/build-install"
 
