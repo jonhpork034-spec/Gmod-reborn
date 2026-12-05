@@ -4,9 +4,12 @@
 пропы, NPC, серверный и клиентский Lua. Ассеты открытые (LibreQuake,
 valve_addon); файлы Half-Life не используются.
 
-## Скачать (Linux x86_64)
+## Скачать (Arch Linux x86_64)
 
-Готовая сборка лежит на странице
+Готовая сборка для Arch Linux и производных: CachyOS, Manjaro,
+EndeavourOS, Garuda и т.п.
+
+Страница релизов:
 [Releases](https://github.com/jonhpork034-spec/Gmod-reborn/releases/latest).
 
 Одной командой:
@@ -19,8 +22,9 @@ cd Gmod-reborn-linux-x86_64
 ./run.sh
 ```
 
-Требования: Linux x86_64, OpenGL 2.1+, glibc 2.35+ (Ubuntu 22.04 или новее).
-SDL2 и остальные библиотеки уже в архиве; компилятор не нужен.
+Требования: x86_64, OpenGL 2.1+. SDL2 и остальные библиотеки уже в архиве;
+компилятор не нужен. Steam Deck (SteamOS — тоже Arch-based) запускается через
+тот же `run.sh`, добавьте его как Non-Steam Game.
 
 Управление: WASD/мышь, `Q` — спавн-меню, `C` — контекстное меню,
 `Z` — Undo, `~` — консоль, `Tab` — счёт.

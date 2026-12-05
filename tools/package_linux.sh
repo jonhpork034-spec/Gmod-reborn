@@ -103,9 +103,15 @@ install -m 755 "$BINARIES/libmenu.so"             "$DEST/sandbox/cl_dlls/menu_am
 install -m 755 "$BINARIES/hl_amd64.so"            "$DEST/sandbox/dlls/hl_amd64.so"
 install -m 755 "$BINARIES/client_amd64.so"        "$DEST/sandbox/cl_dlls/client_amd64.so"
 
-if [ -f "$BINARIES/libSDL2-2.0.so.0" ]; then
-	install -m 755 "$BINARIES/libSDL2-2.0.so.0" "$DEST/libSDL2-2.0.so.0"
-fi
+# Bundle every shared library that came with the binaries (SDL2, zlib-ng,
+# codecs, ...). libmenu.so is the engine's mainui and is installed as the
+# game's menu_amd64.so above.
+for lib in "$BINARIES"/lib*.so*; do
+	[ -e "$lib" ] || continue
+	base="$(basename "$lib")"
+	[ "$base" = "libmenu.so" ] && continue
+	install -m 755 "$lib" "$DEST/$base"
+done
 
 echo "==> writing default config"
 cat > "$DEST/sandbox/config.cfg" <<'EOF'
@@ -199,7 +205,8 @@ Gmod-reborn — Sandbox на движке Xash3D FWGS
 
 Требования
 ----------
-  Linux x86_64, OpenGL 2.1+, glibc 2.35+ (Ubuntu 22.04 или новее).
+  Arch Linux или Arch-подобный дистрибутив (CachyOS, Manjaro, EndeavourOS,
+  Garuda, SteamOS), x86_64, OpenGL 2.1+.
   SDL2 и остальные библиотеки уже в архиве.
   Steam Deck: добавьте run.sh как "Non-Steam Game".
 

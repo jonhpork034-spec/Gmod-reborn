@@ -1,10 +1,9 @@
 name: Release builds
 
 on:
+  # Optional portable build on Ubuntu 22.04. The public Arch release is built
+  # locally with the Arch toolchain; this job is kept for build verification.
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
