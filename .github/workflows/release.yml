@@ -36,6 +36,8 @@ jobs:
             "$ENGINE_REPOSITORY" "$RUNNER_TEMP/xash3d-fwgs"
           cd "$RUNNER_TEMP/xash3d-fwgs"
           git submodule update --init --recursive --checkout \
+            3rdparty/MultiEmulator \
+            3rdparty/freevgui \
             3rdparty/mainui \
             3rdparty/extras/xash-extras \
             3rdparty/library_suffix \
