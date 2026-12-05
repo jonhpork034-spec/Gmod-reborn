@@ -1,0 +1,105 @@
+name: Release builds
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_REPOSITORY: https://github.com/jonhpork034-spec/Gmod-reborn-engine.git
+  # Tag in Gmod-reborn-engine that matches the engine sources this mod expects.
+  ENGINE_REF: gmod-v0.1.0
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout mod
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libsdl2-dev
+
+      - name: Checkout engine
+        run: |
+          git clone --depth 1 --branch "$ENGINE_REF" \
+            "$ENGINE_REPOSITORY" "$RUNNER_TEMP/xash3d-fwgs"
+          cd "$RUNNER_TEMP/xash3d-fwgs"
+          git submodule update --init --checkout \
+            3rdparty/mainui \
+            3rdparty/extras/xash-extras \
+            3rdparty/library_suffix \
+            3rdparty/libbacktrace/libbacktrace \
+            3rdparty/mbedtls/mbedtls \
+            3rdparty/bzip2/bzip2 \
+            3rdparty/libogg/libogg \
+            3rdparty/vorbis/vorbis-src \
+            3rdparty/opus/opus \
+            3rdparty/opusfile/opusfile \
+            3rdparty/mpg123/mpg123
+
+      - name: Build Jolt Physics
+        run: |
+          git clone --depth 1 --branch v5.2.0 \
+            https://github.com/jrouwe/JoltPhysics.git 3rdparty/JoltPhysics
+          cmake -S 3rdparty/JoltPhysics/Build \
+            -B 3rdparty/JoltPhysics/Build/Linux_Release \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DUSE_SSE4_2=ON -DUSE_AVX=OFF -DUSE_AVX2=OFF -DUSE_AVX512=OFF \
+            -DENABLE_ALL_WARNINGS=OFF -DINTERPROCEDURAL_OPTIMIZATION=OFF
+          cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j"$(nproc)"
+
+      - name: Build LuaJIT and sol2
+        run: tools/build_lua.sh
+
+      - name: Build game libraries
+        run: |
+          ./waf configure -8 -T release
+          ./waf build -j"$(nproc)"
+          ./waf install --destdir="$PWD/build-install"
+
+      - name: Build engine
+        working-directory: ${{ runner.temp }}/xash3d-fwgs
+        run: |
+          ./waf configure -8 -T release --enable-bundled-deps
+          ./waf build -j"$(nproc)"
+          ./waf install --destdir="$PWD/build-install"
+
+      - name: Collect portable binaries
+        run: |
+          set -euo pipefail
+          out="$PWD/build-output"
+          mkdir -p "$out"
+
+          cp "$RUNNER_TEMP/xash3d-fwgs/build-install/xash3d" "$out/"
+          cp "$RUNNER_TEMP/xash3d-fwgs/build-install/libxash.so" "$out/"
+          cp "$RUNNER_TEMP/xash3d-fwgs/build-install/libref_gl.so" "$out/"
+          cp "$RUNNER_TEMP/xash3d-fwgs/build-install/filesystem_stdio.so" "$out/"
+          cp "$RUNNER_TEMP/xash3d-fwgs/build-install/libmenu.so" "$out/"
+          cp build-install/valve/dlls/hl_amd64.so "$out/"
+          cp build-install/valve/cl_dlls/client_amd64.so "$out/"
+          cp -L /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 "$out/"
+
+          echo "=== ldd libxash.so ==="
+          ldd "$out/libxash.so"
+          echo "=== ldd libref_gl.so ==="
+          ldd "$out/libref_gl.so"
+
+      - name: Upload Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmod-reborn-linux-x86_64
+          path: build-output/
+          if-no-files-found: error
