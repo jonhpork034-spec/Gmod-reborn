@@ -1,16 +1,9 @@
 name: build
 
 on:
-  push:
-    paths-ignore:
-      - 'appveyor.yml'
-      - 'README.md'
-      - '.github/workflows/manual.yml'
-  pull_request:
-    paths-ignore:
-      - 'appveyor.yml'
-      - 'README.md'
-      - '.github/workflows/manual.yml'
+  # This fork builds with waf (see .github/workflows/release.yml); the upstream
+  # CMake job does not know about the Sandbox sources, so keep it manual.
+  workflow_dispatch:
 
 jobs:
   build:

@@ -35,7 +35,7 @@ jobs:
           git clone --depth 1 --branch "$ENGINE_REF" \
             "$ENGINE_REPOSITORY" "$RUNNER_TEMP/xash3d-fwgs"
           cd "$RUNNER_TEMP/xash3d-fwgs"
-          git submodule update --init --checkout \
+          git submodule update --init --recursive --checkout \
             3rdparty/mainui \
             3rdparty/extras/xash-extras \
             3rdparty/library_suffix \
