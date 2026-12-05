@@ -58,8 +58,12 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DBUILD_SHARED_LIBS=OFF \
             -DUSE_SSE4_2=ON -DUSE_AVX=OFF -DUSE_AVX2=OFF -DUSE_AVX512=OFF \
-            -DENABLE_ALL_WARNINGS=OFF -DINTERPROCEDURAL_OPTIMIZATION=OFF
-          cmake --build 3rdparty/JoltPhysics/Build/Linux_Release -j"$(nproc)"
+            -DENABLE_ALL_WARNINGS=OFF -DINTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DTARGET_UNIT_TESTS=OFF -DTARGET_HELLO_WORLD=OFF \
+            -DTARGET_PERFORMANCE_TEST=OFF -DTARGET_SAMPLES=OFF \
+            -DTARGET_VIEWER=OFF
+          cmake --build 3rdparty/JoltPhysics/Build/Linux_Release \
+            --target Jolt -j"$(nproc)"
 
       - name: Build LuaJIT and sol2
         run: tools/build_lua.sh

@@ -1,6 +1,31 @@
 # Gmod-reborn (Sandbox)
 
-One-command checkout and build:
+Песочница в духе GMod на Xash3D FWGS: Jolt Physics, физган, спавн-меню,
+пропы, NPC, серверный и клиентский Lua. Ассеты открытые (LibreQuake,
+valve_addon); файлы Half-Life не используются.
+
+## Скачать (Linux x86_64)
+
+Готовая сборка лежит на странице
+[Releases](https://github.com/jonhpork034-spec/Gmod-reborn/releases/latest).
+
+Одной командой:
+
+```sh
+curl -L -o gmod-reborn.tar.gz \
+  https://github.com/jonhpork034-spec/Gmod-reborn/releases/latest/download/Gmod-reborn-linux-x86_64.tar.gz
+tar -xzf gmod-reborn.tar.gz
+cd Gmod-reborn-linux-x86_64
+./run.sh
+```
+
+Требования: Linux x86_64, OpenGL 2.1+, glibc 2.35+ (Ubuntu 22.04 или новее).
+SDL2 и остальные библиотеки уже в архиве; компилятор не нужен.
+
+Управление: WASD/мышь, `Q` — спавн-меню, `C` — контекстное меню,
+`Z` — Undo, `~` — консоль, `Tab` — счёт.
+
+## Сборка из исходников
 
 ```sh
 git clone https://github.com/jonhpork034-spec/Gmod-reborn.git
@@ -8,11 +33,10 @@ cd Gmod-reborn
 ./setup.sh
 ```
 
-`setup.sh` clones the matching engine
-(`jonhpork034-spec/Gmod-reborn-engine`), initializes submodules, builds
-Jolt/LuaJIT, builds both game libraries and the engine, and deploys the engine
-binaries into `../game_build`. The game assets (maps/models/sounds) are not
-source code; place them in `game_build/sandbox` or set `XASH_GAME_BUILD`.
+`setup.sh` клонирует движок
+(`jonhpork034-spec/Gmod-reborn-engine`), инициализирует сабмодули, собирает
+Jolt/LuaJIT, игровые библиотеки и движок, после чего раскладывает результат в
+`../game_build`. Для сборки нужны git, cmake, make, компилятор C++ и SDL2.
 
 The original upstream SDK documentation follows.
 
